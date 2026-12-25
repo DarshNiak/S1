@@ -92,8 +92,9 @@ export function makeHead(f: Face): Head {
   const tri = (a: number, b: number, c: number) => (same ? idx.push(b, a, c) : idx.push(a, b, c));
   for (let r = 0; r < RINGS; r++) for (let j = 0; j < M; j++) { tri(at(r, j), at(r, j + 1), at(r + 1, j)); tri(at(r, j + 1), at(r + 1, j + 1), at(r + 1, j)); }
   for (let j = 0; j < M; j++) tri(at(RINGS, j), at(RINGS, j + 1), pole);
-  // make sure "out" is out: the nose must face forwards
-  { const [a, b, c] = [idx[0], idx[1], idx[2]].map(i => V[i]); if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0) for (let i = 0; i < idx.length; i += 3) [idx[i], idx[i + 1]] = [idx[i + 1], idx[i]]; }
+  // make sure "out" is out: judge by the whole face, since single triangles near the temples flip when the head was turned a little
+  let front = 0; for (let i = 0; i < TRI.length; i += 3) { const [a, b, c] = [TRI[i], TRI[i + 1], TRI[i + 2]].map(k => V[k]); front += (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); }
+  if (front < 0) for (let i = 0; i < idx.length; i += 3) [idx[i], idx[i + 1]] = [idx[i + 1], idx[i]];
 
   const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aMix', new BufferAttribute(new Float32Array(mix), 1)); g.setIndex(idx); g.computeVertexNormals();
   // expressions: smile, sulk, blink
