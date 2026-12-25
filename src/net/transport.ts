@@ -17,7 +17,7 @@ export interface Transport {
 const rid = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
 
 /** Base: keeps handler lists. */
-abstract class Base implements Transport {
+export abstract class Base implements Transport {
   readonly selfId: PeerId = rid();
   protected msgFns: ((msg: any, from: PeerId) => void)[] = [];
   protected joinFns: ((id: PeerId) => void)[] = [];

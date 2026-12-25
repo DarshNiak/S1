@@ -30,7 +30,8 @@ export interface Hooks {
   /** a friend's face arrived; `hash` is what the list calls it */
   face(id: string, hash: string, f: Packed): void;
 }
-const LAG = 0.13, SILENT = 5, SLOW = 25;
+/** how far the others stay behind the leading phone: enough to hide a slow link, next to nothing on the same Wi-Fi */
+const SILENT = 5, SLOW = 25;
 
 export class Room {
   players: Player[] = []; host = ''; term = 0; game: Game | null = null; match: Match | null = null;
@@ -74,7 +75,8 @@ export class Room {
     }
     switch (m.k) {
       case 'hello': if (this.isHost) this.join(m.p); break;
-      case 'beat': this.links.set(o, Array.isArray(m.l) ? m.l.filter((x: unknown) => typeof x === 'string').slice(0, 12) : []); break;
+      case 'beat': if (direct && Number.isFinite(m.c)) this.net.send(this.wrap({ k: 'echo', c: m.c }), from); this.links.set(o, Array.isArray(m.l) ? m.l.filter((x: unknown) => typeof x === 'string').slice(0, 12) : []); break;
+      case 'echo': { const p = performance.now() - m.c; if (direct && p >= 0 && p < 10000) { const q = this.pings.get(o); this.pings.set(o, q === undefined ? p : p < q ? q + (p - q) * 0.5 : q + (p - q) * 0.25); } break; }
       case 'room': this.roomFrom(o, m); break;
       case 'team': if (this.isHost && !this.game) this.setTeam(o, m.team === 1 ? 1 : 0); break;
       case 't': if (m.g === this.game?.id && Number.isInteger(m.b) && Number.isFinite(m.t) && Array.isArray(m.ops)) { const key = m.b + ' ' + o, old = this.clocks.get(key); if (!old || m.t >= old.t || m.ops.length > old.ops.length) this.clocks.set(key, m); } break;
@@ -109,6 +111,9 @@ export class Room {
     this.h.room();
   }
   full = false;
+  /** round trip to each phone we can reach directly, in milliseconds */
+  pings = new Map<string, number>();
+  private get lag() { const p = this.pings.get(this.leader); return p === undefined ? 0.13 : Math.max(0.06, Math.min(0.16, 0.05 + p / 1000)); }
 
   // ---------------------------------------------------------------- what the player does
   setMe(name: string, face: string) { this.me = { ...this.me, name, face }; if (this.isHost) this.join(this.me); else this.all({ k: 'hello', p: this.me }); }
@@ -165,7 +170,7 @@ export class Room {
     let rate = 1;
     if (!lead) {
       if (!this.open) { for (const k of this.clocks.keys()) if (parseInt(k) > m.ballNo) rate = 1.5; } // they are already at the next ball
-      else { const ahead = c ? (c.t - m.tick) * DT : 0; rate = c?.free ? 1.15 : ahead <= 0 ? 0 : Math.max(0.4, Math.min(4, 1 + (ahead - LAG) * 3)); }
+      else { const ahead = c ? (c.t - m.tick) * DT : 0; rate = c?.free ? 1.15 : ahead <= 0 ? 0 : Math.max(0.4, Math.min(4, 1 + (ahead - this.lag) * 3)); }
     }
     if (rate === 0) this.stall += dt; // waiting for word from the leading phone
     this.acc += dt * rate;
@@ -175,7 +180,7 @@ export class Room {
       this.acc -= DT; this.stall = 0; const b = m.ballNo; m.step(); flush(); if (this.match !== m) return;
       if (m.ballNo !== b) { this.newBall(); flush(); this.acc = 0; break; }
     }
-    if (lead && this.ball === m.ballNo && (this.time - this.tClock > (this.open ? 0.08 : 0.5) || (!this.open && !this.sentFree))) this.sendClock();
+    if (lead && this.ball === m.ballNo && (this.time - this.tClock > (this.open ? 0.04 : 0.5) || (!this.open && !this.sentFree))) this.sendClock();
     if (this.stall > 2.5) { this.compare(); if (this.time - this.tNeed > 2.5) { this.tNeed = this.time; this.to(this.host, { k: 'need' }); } }
   }
   /** On the leading phone: set off the delivery, the friend's or the computer's. */
@@ -190,7 +195,7 @@ export class Room {
   // ---------------------------------------------------------------- housekeeping, called with real time
   tick(dt: number) {
     if (this.closed) return; this.time += dt; const T = this.time;
-    if (T - this.tBeat > 1) { this.tBeat = T; this.all({ k: 'beat', l: [...this.peer.keys()] }); }
+    if (T - this.tBeat > 1) { this.tBeat = T; this.all({ k: 'beat', c: performance.now(), l: [...this.peer.keys()] }); }
     if (this.pend && T - this.tBowl > 0.6 && this.match?.phase === 'ready' && this.pend.b === this.match.ballNo) this.sendBowl();
     if (this.isHost) {
       let ch = false; for (const p of this.players) { const on = p.id === this.me.id || T - (this.seen.get(p.id) ?? T - 1) < SILENT; if (on !== p.on) { p.on = on; ch = true; } }

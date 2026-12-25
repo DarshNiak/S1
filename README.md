@@ -41,3 +41,7 @@ WebRTC (Trystero, as in Rooftop Acres; `src/net/transport.ts`). `src/net/room.ts
   those two phones can't reach each other. About 60 kB each, kept only until the room closes.
 - If a phone goes quiet the computer plays its turns until it is back; if it was the host, the next player takes over.
 - Without a relay server a few strict networks can't connect. `?local` connects tabs of one browser instead, for testing.
+
+**Same Wi-Fi, no internet** connects phones on one Wi-Fi or hotspot with nothing in between (`src/net/lan.ts`): the friend scans the host's
+QR code, then the host scans the friend's. The host introduces each newcomer to the others. `src/sw.js` keeps the game on the phone, so it opens
+offline once it has been opened with internet. The room shows each player's ping.

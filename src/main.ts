@@ -42,8 +42,8 @@ const nameOf = (id: string) => room?.player(id)?.name ?? 'The computer';
 /** My name or my face changed: tell the room. */
 function mine() { if (!room) return; const f = view.faces.you; if (f) view.friends.set(me, f); else view.friends.delete(me); room.setMe(lobby.name || 'Player', faceHash(f)); lobby.paint(); }
 const lobby: Lobby = new Lobby($('net'), {
-  async open(code, create) {
-    const net = openTransport(code), f = view.faces.you; view.friends.clear(); if (f) view.friends.set(me, f);
+  async open(code, create, lan) {
+    const net = lan ?? openTransport(code), f = view.faces.you; view.friends.clear(); if (f) view.friends.set(me, f);
     room = new Room(net, { id: me, name: lobby.name || 'Player', face: faceHash(f) }, {
       room() { for (const id of [...view.friends.keys()]) if (id !== me && !room?.player(id)?.face) view.friends.delete(id); view.gang = room?.players.map(p => p.id) ?? null; lobby.paint(); },
       game(g) {
@@ -56,7 +56,7 @@ const lobby: Lobby = new Lobby($('net'), {
       myFace: () => (view.faces.you ? packFace(view.faces.you) : null),
       face(id, hash, p) { void unpackFace(p).then(f => { if (f && room?.player(id)?.face === hash) { view.friends.set(id, f); lobby.paint(); } }); },
     }, create);
-    (globalThis as any).__room = room; const r = room; view.gang = r.players.map(p => p.id); await (net as { ready?: Promise<void> }).ready?.catch(e => { r.leave(); if (room === r) room = null; throw e; }); return r;
+    (globalThis as any).__room = room; (globalThis as any).__lobby = lobby; const r = room; view.gang = r.players.map(p => p.id); await (net as { ready?: Promise<void> }).ready?.catch(e => { r.leave(); if (room === r) room = null; throw e; }); return r;
   },
   leave() { room?.leave(); room = null; view.gang = null; view.friends.clear(); void wake?.release().catch(() => {}); wake = null; },
   close() { ui.show('menu', true); },
@@ -69,7 +69,8 @@ const lobby: Lobby = new Lobby($('net'), {
   const code = /^#([A-Z0-9]{5})$/i.exec(location.hash)?.[1]?.toUpperCase();
   if (code) { ui.show('menu', false); lobby.show(code); const host = sessionStorage.getItem('rs.host') === code; if (host || lobby.name) void lobby.enter(code, false).then(() => { if (host) setTimeout(() => { if (room && !room.host && lobby.code === code) room.create(); }, 6000); }); }
 }
-addEventListener('hashchange', () => { const c = location.hash.slice(1).toUpperCase(); if (/^[A-Z0-9]{5}$/.test(c) && c !== lobby.code) location.reload(); });
+if (location.hash.startsWith('#L~')) { ui.show('menu', false); lobby.show(); void lobby.lanJoin(location.hash.slice(1)); } // a friend on the same Wi-Fi scanned the host's code
+addEventListener('hashchange', () => { if (location.hash.startsWith('#L~')) return location.reload(); const c = location.hash.slice(1).toUpperCase(); if (/^[A-Z0-9]{5}$/.test(c) && c !== lobby.code) location.reload(); });
 
 
 /** Hints for the ball that is about to be bowled. */
@@ -148,3 +149,6 @@ function tick(dt: number) {
   if (m?.seats && m.phase !== 'break' && m.phase !== 'over') ui.tags((m.phase === 'live' || m.phase === 'dead' ? [] : [m.batter, m.bowler, ...m.waiting, ...m.others]).filter(id => id && id !== me).map(id => ({ name: nameOf(id), at: view.above(id) }))); else if (room && !m && lobby.visible) ui.tags(room.players.map(p => ({ name: p.name, at: view.above(p.id) }))); else ui.tags([]);
 }
 if (new URLSearchParams(location.search).has('test')) (globalThis as any).__tick = tick; else requestAnimationFrame(frame); // ?test: the test script turns the clock
+
+// open without internet once it has been opened before
+if (import.meta.env.PROD && 'serviceWorker' in navigator && (!new URLSearchParams(location.search).has('test') || location.search.includes('sw'))) void navigator.serviceWorker.register('./sw.js').catch(e => console.warn(e));
