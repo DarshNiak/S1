@@ -11,6 +11,8 @@ their own phone.
   accurate. Bend the flick to swing it (Fast) or turn it (Spin). Bowl the same ball twice and the batter reads it.
 - Over the wall = 6, into the wall = 4. Batters run on their own. A match is 2 overs each, 3 wickets.
 - **Chill / Normal / Pro** change the bowling speed, the timing window and how safe the fielders' hands are.
+- **Running**: easy runs are taken for you. When one more would be close, a RUN! button shows: green is likely, amber is a gamble. The fielder
+  throws at the stumps, and if the ball gets there first it's a run-out. Among friends the waiting batter decides, and leads the clock meanwhile.
 - **Catching**: when your side bowls and the ball goes up high, tap when the ring closes. Among friends, the ones who aren't bowling take turns.
   The catcher's phone decides, and the others slow down very slightly to wait for it; if it is gone, the computer catches.
 

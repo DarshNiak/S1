@@ -27,6 +27,7 @@ const ui = new Ui($('ui'), {
   face() { ui.show('menu', false); faces.show(); },
   friends() { ui.show('menu', false); lobby.show(); },
   lobby() { room?.toLobby(); },
+  run() { if (m?.seats && room) room.call(); else if (m?.userBats) m.call(); },
   react(n) { if (room && performance.now() - reacted > 600) { reacted = performance.now(); room.react(n); } },
   resume() { if (!m) return; m.resume(); ui.screen('game'); ui.score(m); ready(); },
 });
@@ -109,11 +110,15 @@ function on(e: Ev) {
     case 'pickup': sfx.thud(); break;
     case 'skyer': sfx.pop(); if (g.catching) { ui.shout('YOUR CATCH!', '', '#06b98a', true, 1000); ui.tip('Tap when the ring closes'); sfx.buzz(60); } else if (g.seats) ui.tip(`${nameOf(e.who)} is under it!`); break;
     case 'grab': ui.tip(''); if (g.grab?.who === (g.seats ? me : 'you')) ui.timing(e.err, e.window, e.perfect, true); break;
+    case 'call': sfx.steps(); ui.tip(g.seats && room?.caller !== me ? `${nameOf(room!.caller)}: RUN!` : ''); break;
+    case 'throw': sfx.whoosh(); ui.tip(''); break;
+    case 'wild': setTimeout(() => { if (m === g) ui.shout('WILD THROW!', '', '#7a5cff', true, 900); }, 350); break;
+    case 'home': if (g.thrown || g.holder >= 0) { sfx.cheer(0.5); ui.shout(pick(J.home), '', '#06b98a', true, 900); } break;
     case 'drop': ui.tip(''); bill.drops++; sfx.boing(); ui.say(pick(J.drop), head(e.f), false, 1800); break;
     case 'four': sfx.cheer(0.6); ui.shout('FOUR!', pick(J.four), '#3a86ff', false, 2000); ui.score(g); break;
     case 'six': bill.lost++; bill.best = Math.max(bill.best, e.dist); sfx.cheer(1); sfx.dhol(); ui.shout('SIX!', `${e.dist} m. ${pick(J.six)}`, '#06b98a', false, 2900); ui.score(g); break;
     case 'wide': ui.shout('WIDE', 'One free run', '#7a5cff', true, 1400); ui.score(g); break;
-    case 'out': ui.tip(''); ui.show('gun', false); if (e.how === 'bowled') sfx.stumps(); else sfx.thud(); setTimeout(() => (g.userBats ? sfx.aww() : sfx.cheer(1)), 200); if (!g.userBats) sfx.dhol(); ui.shout(e.how === 'bowled' ? 'BOWLED!' : 'CAUGHT!', e.how === 'caught' && g.grab?.caught ? (g.seats ? `${nameOf(g.grab.who)}: ` : '') + pick(J.grab) : pick(J[e.how]), g.userBats ? '#ff4d6d' : '#06b98a', false, 2400); (document.querySelector('#shout b') as HTMLElement).style.fontSize = 'min(17cqw,84px)'; ui.score(g); break;
+    case 'out': ui.tip(''); ui.show('gun', false); if (e.how !== 'caught') sfx.stumps(); else sfx.thud(); setTimeout(() => (g.userBats ? sfx.aww() : sfx.cheer(1)), 200); if (!g.userBats) sfx.dhol(); ui.shout(e.how === 'bowled' ? 'BOWLED!' : e.how === 'runout' ? 'RUN OUT!' : 'CAUGHT!', e.how === 'caught' && g.grab?.caught ? (g.seats ? `${nameOf(g.grab.who)}: ` : '') + pick(J.grab) : pick(J[e.how]), g.userBats ? '#ff4d6d' : '#06b98a', false, 2400); (document.querySelector('#shout b') as HTMLElement).style.fontSize = 'min(17cqw,84px)'; ui.score(g); break;
     case 'runs': ui.score(g); if (e.n) { ui.shout(`+${e.n}`, '', '#3a86ff', true, 1000); sfx.pop(); } break;
     case 'break': sfx.cheer(0.7); if (g.seats) ui.netCard(g, bill, false); else ui.card(g, bill); break;
     case 'end': if (g.result === 'win') { sfx.win(); view.stage.cheer(1.2); } else sfx.lose(); if (g.seats) ui.netCard(g, bill, !!room?.isHost); else ui.card(g, bill); break;
@@ -148,6 +153,7 @@ function tick(dt: number) {
   const sd = view.warp(dt);
   if (room) { room.tick(dt); if (m) room.drive(sd, on); else if ((lobbyT += dt) > 1) { lobbyT = 0; lobby.paint(true); } }
   if (m && !m.seats) { acc += sd; while (acc >= DT) { m.step(); acc -= DT; if (m.events.length) for (const e of m.events.splice(0)) on(e); if (!m) break; } }
+  ui.offer(m && (m.seats ? room?.caller === me : m.userBats) ? m.offer : '');
   view.update(dt, m, sd); input.draw(game.clientWidth, game.clientHeight); ui.frame();
   if (m?.seats && m.phase !== 'break' && m.phase !== 'over') ui.tags((m.grab && !view.closeUp && (m.phase === 'live' || m.grab.caught) ? [m.grab.who] : m.phase === 'live' || m.phase === 'dead' ? [] : [m.batter, m.bowler, ...m.waiting, ...m.others]).filter(id => id && id !== me).map(id => ({ name: nameOf(id), at: view.above(id) }))); else if (room && !m && lobby.visible) ui.tags(room.players.map(p => ({ name: p.name, at: view.above(p.id) }))); else ui.tags([]);
 }

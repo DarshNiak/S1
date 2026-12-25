@@ -6,7 +6,7 @@
 // At every new ball the host sends the score and the dice, so a phone that slipped or came back is put right.
 import { DT } from '../sim/ball';
 import type { BowlInput } from '../sim/delivery';
-import { Match, type Ev, type Level, type Save } from '../sim/match';
+import { CALL_FROM, Match, type Ev, type Level, type Save } from '../sim/match';
 import type { ShotInput } from '../sim/shot';
 import type { PeerId, Transport } from './transport';
 
@@ -40,6 +40,8 @@ export class Room {
   /** names left out of the hash check in tests */
   private peer = new Map<string, PeerId>(); private who = new Map<PeerId, string>(); private seen = new Map<string, number>(); private links = new Map<string, string[]>();
   private clocks = new Map<string, Clock>(); private ops: Op[] = []; private done = 0; private bowls = new Map<number, BowlInput>(); private pend: { b: number; d: BowlInput } | null = null; private start: Save | null = null; private snap: Save | null = null;
+  /** while the ball is in play the runner's phone leads: how far it is, and when it called for a run */
+  private runs = new Map<string, { t: number; free: boolean; calls: number[] }>(); private calls: number[] = []; private called = 0; private tRun = 0; private runBall = -1; private gate = 0; private loose = -1;
   private grabs = new Map<string, number | null | 'ai'>(); private saidGrab = -1;
   private faces = new Map<string, { hash: string; f: Packed }>(); private wants = new Map<string, number>();
   private acc = 0; private ball = -1; private stall = 0; private tBeat = 0; private tClock = 0; private tNeed = -9; private tHello = -9; private tBowl = 0; private sentFree = false; private closed = false;
@@ -72,7 +74,7 @@ export class Room {
     // two phones that can't reach each other talk through the host
     if (this.isHost && direct) {
       if (typeof m.to === 'string' && m.to !== this.me.id) { const p = this.peer.get(m.to); if (p) this.net.send({ ...m, via: 1 }, p); return; }
-      if (m.k === 't' || m.k === 'bowl' || m.k === 'grab' || m.k === 'react') for (const p of this.players) if (p.id !== o && p.on && p.id !== this.me.id && this.links.has(p.id) && !this.links.get(p.id)!.includes(o)) { const q = this.peer.get(p.id); if (q) this.net.send({ ...m, via: 1 }, q); }
+      if (m.k === 't' || m.k === 'bowl' || m.k === 'grab' || m.k === 'run' || m.k === 'react') for (const p of this.players) if (p.id !== o && p.on && p.id !== this.me.id && this.links.has(p.id) && !this.links.get(p.id)!.includes(o)) { const q = this.peer.get(p.id); if (q) this.net.send({ ...m, via: 1 }, q); }
     }
     switch (m.k) {
       case 'hello': if (this.isHost) this.join(m.p); break;
@@ -83,6 +85,7 @@ export class Room {
       case 't': if (m.g === this.game?.id && Number.isInteger(m.b) && Number.isFinite(m.t) && Array.isArray(m.ops)) { const key = m.b + ' ' + o, old = this.clocks.get(key); if (!old || m.t >= old.t || m.ops.length > old.ops.length) this.clocks.set(key, m); } break;
       case 'bowl': if (m.g === this.game?.id && Number.isInteger(m.b) && m.d && this.match && m.b === this.match.ballNo ? this.match.bowler === o : m.g === this.game?.id) this.bowls.set(m.b, m.d); break;
       case 'grab': if (m.g === this.game?.id && Number.isInteger(m.b) && (m.e === null || m.e === 'ai' || Number.isFinite(m.e)) && this.match && m.b >= this.match.ballNo && m.b < this.match.ballNo + 9) this.grabs.set(m.b + ' ' + o, m.e); break;
+      case 'run': if (m.g === this.game?.id && Number.isInteger(m.b) && Number.isFinite(m.t) && Array.isArray(m.calls) && this.match && m.b >= this.match.ballNo && m.b < this.match.ballNo + 9) { const key = m.b + ' ' + o, old = this.runs.get(key); if (!old || m.t >= old.t) this.runs.set(key, { t: m.t, free: !!m.free, calls: m.calls.slice(0, 3) }); } break;
       case 'react': if (Number.isInteger(m.n)) this.h.react(o, m.n); break;
       case 'need': if (this.isHost && this.match && this.start) this.to(o, { k: 'snap', g: this.game!.id, s: this.start }); break;
       case 'snap': if (o === this.host && m.g === this.game?.id) { this.snap = m.s; this.compare(); } break;
@@ -135,6 +138,10 @@ export class Room {
   /** My shot, taken at once. */
   shot(s: ShotInput) { const m = this.match; if (!m || m.batter !== this.me.id || this.leader !== this.me.id || m.phase !== 'flight' || m.swing) return; const t = m.tick; if (m.shot(s)) { this.ops.push({ t, shot: s }); this.done = this.ops.length; this.sendClock(); } }
 
+  /** Who shouts "run": the one waiting at the other end, or the batter when there is nobody. */
+  get caller() { const m = this.match, w = m?.waiting[0]; return w && this.on(w) ? w : m?.batter && this.on(m.batter) ? m.batter : ''; }
+  call() { const m = this.match; if (!m || this.caller !== this.me.id) return; const t = m.tick; if (m.call()) { this.calls.push(t); this.called = this.calls.length; this.sayRun(); } }
+  private sayRun() { const m = this.match!; this.tRun = this.time; this.runBall = m.phase === 'live' ? m.ballNo : -1; this.all({ k: 'run', g: this.game!.id, b: m.ballNo, t: m.tick, free: m.phase !== 'live', calls: this.calls }); }
   /** My hands go up. */
   tapCatch() { const m = this.match; if (!m?.tapCatch()) return; this.sayGrab(); }
   private sayGrab() { const m = this.match!; if (this.saidGrab === m.ballNo) return; this.saidGrab = m.ballNo; this.all({ k: 'grab', g: this.game!.id, b: m.ballNo, e: m.grab!.e }); }
@@ -149,7 +156,7 @@ export class Room {
 
   // ---------------------------------------------------------------- the match
   private begin() {
-    this.clocks.clear(); this.bowls.clear(); this.grabs.clear(); this.saidGrab = -1; this.pend = null; this.ops = []; this.done = 0; this.snap = null; this.start = null; this.ball = -1; this.acc = 0; this.stall = 0; this.tNeed = -9;
+    this.clocks.clear(); this.bowls.clear(); this.grabs.clear(); this.saidGrab = -1; this.runs.clear(); this.calls = []; this.called = 0; this.runBall = this.loose = -1; this.gate = 0; this.pend = null; this.ops = []; this.done = 0; this.snap = null; this.start = null; this.ball = -1; this.acc = 0; this.stall = 0; this.tNeed = -9;
     const g = this.game; this.match = g ? new Match('match', g.level, g.seed, { teams: g.teams, me: this.me.id }) : null; this.h.game(g);
     if (g && !this.isHost) this.to(this.host, { k: 'need' }); // it may have been running for a while
   }
@@ -157,7 +164,7 @@ export class Room {
   private sendClock() { const m = this.match!; this.tClock = this.time; this.sentFree = !this.open; this.all({ k: 't', g: this.game!.id, b: m.ballNo, t: m.tick, free: !this.open, ops: this.ops } satisfies Record<string, unknown>); }
   private newBall() {
     const m = this.match!; this.ball = m.ballNo; this.ops = []; this.done = 0; this.sentFree = false; this.start = m.save(); this.stall = 0; if (this.pend && this.pend.b < m.ballNo) this.pend = null;
-    for (const k of this.clocks.keys()) if (parseInt(k) < m.ballNo) this.clocks.delete(k); for (const k of this.bowls.keys()) if (k < m.ballNo) this.bowls.delete(k); for (const k of this.grabs.keys()) if (parseInt(k) < m.ballNo) this.grabs.delete(k);
+    for (const k of this.clocks.keys()) if (parseInt(k) < m.ballNo) this.clocks.delete(k); for (const k of this.bowls.keys()) if (k < m.ballNo) this.bowls.delete(k); for (const k of this.grabs.keys()) if (parseInt(k) < m.ballNo) this.grabs.delete(k); for (const k of this.runs.keys()) if (parseInt(k) < m.ballNo) this.runs.delete(k); this.calls = []; this.called = 0; this.gate = 0; this.runBall = -1;
     if (this.isHost) this.all({ k: 'snap', g: this.game!.id, s: this.start }); else this.compare();
   }
   /** Are we where the host is? If not, take its word for it. */
@@ -186,6 +193,8 @@ export class Room {
       if (!this.open) { for (const k of this.clocks.keys()) if (parseInt(k) > m.ballNo) rate = 1.5; } // they are already at the next ball
       else { const ahead = c ? (c.t - m.tick) * DT : 0; rate = c?.free ? 1.15 : ahead <= 0 ? 0 : Math.max(0.4, Math.min(4, 1 + (ahead - this.lag) * 3)); }
     }
+    const follow = () => m.phase === 'live' && !!m.contact && this.loose !== m.ballNo && !!this.caller && this.caller !== this.me.id, word = () => this.runs.get(m.ballNo + ' ' + this.caller);
+    if (follow()) { const w = word(), p = this.pings.get(this.caller), lag = p === undefined ? 0.13 : Math.max(0.06, Math.min(0.16, 0.05 + p / 1000)); rate = w?.free ? Math.max(rate, 1.15) : w ? Math.max(0.5, Math.min(4, 1 + ((w.t - m.tick) * DT - lag) * 3)) : 0.6; }
     this.catches(m); // the others ease off a little, so the catcher's word is there when the ball comes down
     if (m.held) rate = 0; else if (m.grab && m.grab.e === undefined && m.grab.who !== this.me.id) rate = Math.min(rate, 0.88);
     if (rate === 0) this.stall += dt; // waiting for word from the leading phone
@@ -193,11 +202,17 @@ export class Room {
     while (this.acc >= DT && !m.held) {
       while (this.done < this.ops.length && this.ops[this.done].t <= m.tick) { const o = this.ops[this.done++]; if (o.shot) m.shot(o.shot); else m.bowl(o.ai ? m.aiBowl() : o.bowl!, !!o.human); }
       if (lead) { this.serve(m); } else if (this.open && !(c && (c.free || m.tick < c.t))) { this.acc = 0; break; }
+      if (follow()) {
+        const w = word(); while (w && this.called < w.calls.length && w.calls[this.called] <= m.tick) { this.called++; m.call(); }
+        if (m.hitT >= CALL_FROM - 0.02 && !(w && (w.free || m.tick < w.t))) { this.gate += dt; if (this.gate > 1.2) this.loose = m.ballNo; /* the runner's phone is gone: carry on */ this.acc = 0; break; }
+        this.gate = 0;
+      }
       this.acc -= DT; this.stall = 0; const b = m.ballNo; m.step(); flush(); if (this.match !== m) return;
       if (m.ballNo !== b) { this.newBall(); flush(); this.acc = 0; break; }
       if (m.grab) this.catches(m);
     }
     if (lead && this.ball === m.ballNo && (this.time - this.tClock > (this.open ? 0.04 : 0.5) || (!this.open && !this.sentFree))) this.sendClock();
+    if (m.phase === 'live' && m.contact ? this.caller === this.me.id && this.time - this.tRun > 0.04 : this.runBall === m.ballNo) this.sayRun();
     if (this.stall > 2.5) { this.compare(); if (this.time - this.tNeed > 2.5) { this.tNeed = this.time; this.to(this.host, { k: 'need' }); } }
   }
   /** On the leading phone: set off the delivery, the friend's or the computer's. */

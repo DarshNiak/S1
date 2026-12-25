@@ -12,6 +12,10 @@ export type Level = 'chill' | 'normal' | 'pro';
 export type Phase = 'ready' | 'runup' | 'flight' | 'live' | 'dead' | 'break' | 'over';
 
 export const RUNUP = 1.35, OVERS = 2, WICKETS = 3, RUN_TIME = 2.5;
+/** a run somebody called for: heads down, faster than the easy ones; no calls before CALL_FROM seconds after the hit */
+export const SPRINT = 1.75, CALL_FROM = 0.45;
+/** throws at the stumps: a lob, because nobody expected them to run; how much it varies; how often it misses */
+const LOB = 0.6, JITTER = 0.25, WILD = 0.12;
 export const LEVELS: Record<Level, { bat: Timing; speed: [number, number]; aiSd: number; catch: number; /** tap-to-catch: how far off a tap may be, seconds */ grab: number }> = {
   chill: { bat: { window: 0.2, perfect: 0.05 }, speed: [12, 15], aiSd: 0.085, catch: 0.6, grab: 0.21 },
   normal: { bat: { window: 0.15, perfect: 0.034 }, speed: [14, 19], aiSd: 0.066, catch: 0.78, grab: 0.155 },
@@ -28,7 +32,8 @@ export type Ev =
   | { k: 'hit'; c: Contact; p: V3; block: boolean } | { k: 'miss' }
   | { k: 'skyer'; f: number; who: string } | { k: 'grab'; err: number; window: number; perfect: number }
   | { k: 'four' } | { k: 'six'; dist: number } | { k: 'wide' } | { k: 'pickup'; f: number } | { k: 'drop'; f: number }
-  | { k: 'out'; how: 'bowled' | 'caught'; f: number } | { k: 'runs'; n: number } | { k: 'next' }
+  | { k: 'call' } | { k: 'throw' } | { k: 'wild' } | { k: 'home' }
+  | { k: 'out'; how: 'bowled' | 'caught' | 'runout'; f: number } | { k: 'runs'; n: number } | { k: 'next' }
   | { k: 'break' } | { k: 'end' };
 
 const FIELDS: [number, number][][] = [
@@ -75,7 +80,7 @@ export class Match {
   ran = 0; running = 0;
   striker = 0;
   holder = -1; holdT = 0;
-  thrown: { from: V3; to: V3; t: number; dur: number } | null = null;
+  thrown: { from: V3; to: V3; t: number; dur: number; /** at the stumps, not to the keeper */ stumps?: boolean; wild?: boolean } | null = null;
   bowled = false;
   result = '';
   events: Ev[] = [];
@@ -86,6 +91,10 @@ export class Match {
   /** between friends: who bats, who bowls and who waits, fixed when the ball begins */
   batter = ''; bowler = ''; waiting: string[] = []; others: string[] = [];
   grab: Grab | null = null;
+  /** a risky extra run: called for, and under way */
+  called = false; sprint = false; private asked = false;
+  /** run out: the batters stay where the stumps caught them */
+  stranded = false;
   private facer = 0;
   private rng: Rng;
   private plan: Plan | null = null;
@@ -155,6 +164,22 @@ export class Match {
     if (typeof g.e === 'number') this.emit({ k: 'grab', err: g.e, window: g.window, perfect: g.window * 0.3 });
   }
 
+  /** When could a throw reach the stumps? (on the clock of `hitT`; -1: no idea) */
+  private get back() {
+    const p = this.plan, far = (x: number, z: number) => 0.35 + 0.25 + LOB + Math.hypot(x, z) / 24; if (this.thrown) return -1;
+    if (this.holder >= 0) { const f = this.fielders[this.holder]; return f.act === 'pick' && this.holdT <= 0.35 ? this.hitT - this.holdT + far(f.x, f.z) : -1; }
+    return p && !p.air ? p.t + far(p.p.x, p.p.z) : -1;
+  }
+  /** Time to spare if one more run is called now; NaN when it can't be (or when they take it anyway). */
+  get spare() {
+    if (this.phase !== 'live' || !this.contact || this.called || this.sprint || this.hitT < CALL_FROM || this.ran + (this.running > 0 ? 1 : 0) >= 3) return NaN;
+    const b = this.back, from = this.hitT + (this.running > 0 ? (1 - this.running) * RUN_TIME : 0); if (b < 0 || this.canRun(this.ran + 1, from)) return NaN;
+    return b - from - SPRINT;
+  }
+  /** Is a run on offer? 'good' is likely, 'risky' is a gamble. */
+  get offer(): '' | 'good' | 'risky' { const s = this.spare; return s >= 0.1 ? 'good' : s >= -0.2 ? 'risky' : ''; }
+  call(): boolean { if (!this.offer) return false; this.called = true; this.emit({ k: 'call' }); return true; }
+
   // ---------------------------------------------------------------- the clock
   step() {
     if (this.catching && this.hitT > this.grab!.t + this.grab!.window) this.setGrab(null);
@@ -176,7 +201,7 @@ export class Match {
       case 'dead':
         if (!this.thrown && this.holder < 0) this.free();
         this.moveFielders(); this.throwing();
-        if (this.running > 0) this.runOn();
+        if (this.running > 0 && !this.stranded) this.runOn();
         if (this.pt > this.deadFor) this.nextBall();
         break;
       case 'break': if (this.seats && this.pt > BREAK) this.resume(); break;
@@ -234,7 +259,7 @@ export class Match {
     b.p.y = Math.max(b.p.y, 0.12);
     this.ball = newBall(b.p, c.v, c.w);
     this.emit({ k: 'hit', c, p: { ...b.p }, block: s.kind === 'block' });
-    this.hitT = 0; this.ran = 0; this.running = 0; this.commit = 0; this.facer = this.striker;
+    this.hitT = 0; this.ran = 0; this.running = 0; this.commit = 0; this.called = this.sprint = this.asked = false; this.facer = this.striker;
     this.go('live'); this.makePlan();
   }
 
@@ -265,11 +290,13 @@ export class Match {
         return this.dead(2.4);
       }
     }
-    this.moveFielders(); this.throwing();
+    this.moveFielders(); this.throwing(); if (this.phase !== 'live') return; // run out
     const p = this.plan;
     if (p && this.holder < 0 && this.hitT >= p.t) this.field(p);
     // running between the wickets: go again only when there is time, so nobody is ever run out
     if (this.contact) {
+      if (!this.humanBat && !this.asked && this.running === 0 && this.offer) { this.asked = true; if (this.rng.chance(this.offer === 'good' ? 0.4 : 0.2)) this.call(); }
+      if (this.called && this.running === 0) { this.called = false; this.sprint = true; this.running = 1e-6; }
       if (this.running === 0 && this.canRun(this.ran + 1)) { this.commit = this.ran + 1; this.running = 1e-6; }
       this.runOn();
     }
@@ -279,13 +306,13 @@ export class Match {
   }
   private runOn() {
     if (this.running <= 0) return;
-    this.running += DT / RUN_TIME;
-    if (this.running >= 1) { this.running = 0; this.ran++; this.striker ^= 1; }
+    this.running += DT / (this.sprint ? SPRINT : RUN_TIME);
+    if (this.running >= 1) { this.running = 0; this.ran++; this.striker ^= 1; if (this.sprint) { this.sprint = false; this.emit({ k: 'home' }); } }
   }
-  private canRun(n: number) {
+  private canRun(n: number, at = this.hitT) {
     if (this.holder >= 0 || n > 3) return false;
     const p = this.plan, back = p ? p.t + 0.75 + Math.hypot(p.p.x, p.p.z + PITCH / 2) / 24 : 9;
-    return this.hitT + RUN_TIME <= back + 0.15 && this.hitT > 0.25;
+    return at + RUN_TIME <= back + 0.15 && this.hitT > 0.25;
   }
   private settle() {
     if (this.contact) { this.score(this.ran, this.ran ? String(this.ran) : '•'); this.emit({ k: 'runs', n: this.ran }); }
@@ -378,7 +405,13 @@ export class Match {
       th.t += DT;
       const k = Math.min(1, th.t / th.dur);
       b.p = v3(th.from.x + (th.to.x - th.from.x) * k, th.from.y + (th.to.y - th.from.y) * k + Math.sin(k * Math.PI) * th.dur * 1.6, th.from.z + (th.to.z - th.from.z) * k);
-      if (k >= 1) { this.thrown = null; this.holdT = 1; }
+      if (k >= 1) {
+        if (th.stumps) {
+          if (!th.wild && this.sprint && this.running > 0) return this.runOut();
+          const to = this.fielders[KEEPER]; this.thrown = { from: th.to, to: v3(to.x, 1.0, to.z), t: 0, dur: 0.28 }; return;
+        }
+        this.thrown = null; this.holdT = 1;
+      }
       return;
     }
     if (this.holder < 0) return;
@@ -387,6 +420,11 @@ export class Match {
     b.p = v3(f.x, f.act === 'catch' ? 1.7 : 1.0, f.z); b.v = v3();
     if (was <= 0.35 && this.holdT > 0.35 && f.act === 'pick') {
       const to = this.fielders[KEEPER], d = Math.hypot(to.x - f.x, to.z - f.z);
+      if (this.called || this.sprint) { // a race: straight at the stumps
+        const wild = this.rng.chance(WILD), off = this.rng.range(-JITTER, JITTER); f.act = 'throw'; f.actT = 0; to.act = 'wait';
+        this.thrown = { from: v3(f.x, 1.7, f.z), to: v3(wild ? 0.7 : 0, wild ? 1.1 : 0.45, 0), t: 0, dur: Math.max(0.12, 0.25 + LOB + Math.hypot(f.x, f.z) / 24 + off), stumps: true, wild };
+        this.holder = KEEPER; this.holdT = 0; this.emit({ k: 'throw' }); if (wild) this.emit({ k: 'wild' }); return;
+      }
       if (this.holder === KEEPER) return;
       f.act = 'throw'; f.actT = 0; to.act = 'wait';
       this.thrown = { from: v3(f.x, 1.7, f.z), to: v3(to.x, 1.0, to.z), t: 0, dur: 0.25 + d / 24 };
@@ -410,11 +448,16 @@ export class Match {
     if (legal) this.balls[this.innings]++;
     this.log.push(mark);
   }
-  private out(how: 'bowled' | 'caught', f: number) {
+  private out(how: 'bowled' | 'caught' | 'runout', f: number) {
     this.wkts[this.innings]++; this.balls[this.innings]++;
     this.running = 0; this.ran = 0; if (this.contact) this.striker = this.facer;
     this.log.push('W'); this.emit({ k: 'out', how, f });
     this.dead(2.9);
+  }
+  /** The runs already finished count; the one they were on doesn't. */
+  private runOut() {
+    const { running, striker } = this; this.runs[this.innings] += this.ran; this.thrown = null; this.holder = -1; this.ball.v = v3(this.rng.range(-1, 1), 2, 3); this.ball.rolling = false;
+    this.out('runout', KEEPER); this.running = running; this.striker = striker; this.stranded = true; this.called = this.sprint = false;
   }
   private dead(wait: number) { this.deadFor = wait; this.go('dead'); }
 
@@ -443,7 +486,7 @@ export class Match {
   private reset() {
     for (const f of this.fielders) { f.x = f.hx; f.z = f.hz; f.act = 'wait'; f.actT = 0; }
     this.ball = newBall(v3(RELEASE.x, 1, RELEASE.z), v3());
-    this.swing = null; this.contact = null; this.delivery = null; this.read = null; this.plan = null; this.grab = null;
+    this.swing = null; this.contact = null; this.delivery = null; this.read = null; this.plan = null; this.grab = null; this.called = this.sprint = this.stranded = false;
     this.holder = -1; this.thrown = null; this.bowled = false; this.ran = 0; this.running = 0; this.batterX = -0.55; this.ft = 0;
     this.ballNo++; this.tick = 0; if (this.seats) this.striker = 0; this.seat();
     this.go('ready'); this.emit({ k: 'next' });

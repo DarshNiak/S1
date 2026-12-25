@@ -33,7 +33,7 @@ export class View {
   private bench: Actor;
   private ball: Mesh; ballPos = V(); private ballSq = 0; private blob: Mesh;
   private marker = new Group(); private cue = new Group(); private cueRing: Mesh; private cueDot: Mesh; aim = { x: 0.1, z: -5, show: false };
-  private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' | 'catch' = 'menu';
+  private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' | 'catch' | 'race' = 'menu';
   /** seconds of slow motion left, and how slow */
   private slow = 0; private slowK = 1; private stop = 0;
   time = 0; showCue = true; showBounce = true; private w = 0; private h = 0; private dpr = 1; private slowFrames = 0; private fastFrames = 0; private lite = false; calm = false;
@@ -123,7 +123,7 @@ export class View {
   }
   /** The hero of the moment, for a close-up once the ball is dead: your striker, or you as the bowler. */
   private hero(m: Match): Actor | null {
-    if (m.phase !== 'dead') return null; const x = m.log[m.log.length - 1];
+    if (m.phase !== 'dead' || (m.stranded && m.userBats)) return null; const x = m.log[m.log.length - 1];
     if (m.userBats) return (x === '6' && m.pt > 2.0) || (x === 'W' && m.pt > 1.5) ? this.batters[m.striker] : null;
     return x === 'W' && m.pt > 1.5 ? this.crew[m.grab?.caught ? m.grab.f : BOWLER] : null;
   }
@@ -160,7 +160,7 @@ export class View {
       case 'building': fx.puff(e.p, 8, 0.35, '#fff0e0', 3); if (e.speed > 5) { const w = st.smash(e.i, e.p, e.n); if (w) { fx.glass(w, e.n); this.slowmo(0.3, 0.7); this.kick(0.25); this.onSmash?.(w); } } break;
       case 'pickup': fx.puff({ ...m.ball.p, y: 0.05 }, 4, 0.12); break;
       case 'drop': if (this.view === 'catch') { this.view = 'follow'; this.snap = true; } fx.puff({ ...m.ball.p, y: 0.05 }, 9, 0.22); this.crew[e.f].squash = 1; break;
-      case 'out': st.cheer(0.9); this.kick(0.28); if (e.how === 'bowled') { this.slowmo(0.25, 1.0, 0.07); fx.timber(0, m.ball.v); fx.shock({ x: 0, y: 0.5, z: 0 }, 2.4, false, '#ffd23f'); ripple(0, 0, 0.3); } else { this.slowmo(0.4, 0.5); fx.confetti({ ...m.ball.p, y: 1.8 }, 40, 3.5); } break;
+      case 'out': st.cheer(0.9); this.kick(0.28); if (e.how !== 'caught') { this.slowmo(0.25, 1.0, 0.07); fx.timber(0, m.ball.v); fx.shock({ x: 0, y: 0.5, z: 0 }, 2.4, false, '#ffd23f'); ripple(0, 0, 0.3); } else { this.slowmo(0.4, 0.5); fx.confetti({ ...m.ball.p, y: 1.8 }, 40, 3.5); } break;
     }
   }
   onSmash?: (p: Vector3) => void;
@@ -215,7 +215,7 @@ export class View {
     this.batters.forEach((a, i) => {
       const on = m.striker === i, end = on ? 0 : 1, k = ease(m.running), run = m.running > 0, lane = on ? -0.95 : 1.15;
       const home = end ? V(1.25, 0, -PITCH + 0.9) : V(m.batterX, 0, -1.35);
-      if (run) { const z = lerp(end ? -PITCH + 0.6 : -0.9, end ? -0.9 : -PITCH + 0.6, k); a.pos.set(lane, 0, z); a.play('run'); a.yaw = end ? 0 : Math.PI; a.spin = damp(a.spin, 0, 12, dt); a.look.set(lane, 1, end ? 5 : -30); }
+      if (run) { if (m.stranded) a.squash = 0; const z = lerp(end ? -PITCH + 0.6 : -0.9, end ? -0.9 : -PITCH + 0.6, k); a.pos.set(lane, 0, z); a.play(!m.stranded ? 'run' : end && m.pt < 0.95 ? 'fall' : 'sad'); a.yaw = end ? 0 : Math.PI; a.spin = damp(a.spin, 0, 12, dt); a.look.set(lane, 1, end ? 5 : -30); }
       else {
         const far = a.pos.distanceTo(home); if (far > 4) a.place(home.x, home.z, 0); a.pos.x = damp(a.pos.x, home.x, 12, dt); a.pos.z = damp(a.pos.z, home.z, 12, dt); a.look.copy(bp);
         if (on) { a.play(out && m.pt > 0.5 ? 'sad' : big && m.pt > 0.7 ? 'dance' : 'bat'); a.yaw = Math.PI / 2 + 0.25; if (this.hero(m) === a) { a.look.copy(this.cam.position); a.spin = 0; a.yaw = -0.6; /* into the sun */ } } else { a.play(big ? 'dance' : 'idle'); a.yaw = 0; a.spin = 0; }
@@ -295,12 +295,14 @@ export class View {
       if (this.view === 'bowl') { const b = m.fielders[BOWLER]; const go = m.phase === 'ready' ? 0 : Math.min(1, (b.z - b.hz) / 6.4); p.set(-0.75, lerp(3.5, 3.2, go), lerp(-27.4, -22.5, go)); l.set(0.05, lerp(-0.4, 0.3, go), -4); k = 6; fov = 50; }
       const G = m.grab; // a high ball: cut to the one waiting under it
       if (G && G.caught === undefined && m.phase === 'live' && this.view !== 'catch' && G.t - m.hitT < 1.05) { this.view = 'catch'; this.snap = true; }
+      if (m.thrown?.stumps && this.view !== 'race') { this.view = 'race'; this.snap = true; } // who gets there first?
       const hero = this.hero(m);
       if (hero) { // cut to their face
         if (this.view !== 'face') { this.view = 'face'; this.snap = true; }
         const y = this.batters.includes(hero) ? -0.6 : 0, d = 2.9 - Math.min(0.5, (m.pt - 1.5) * 0.25);
         p.set(hero.pos.x + Math.sin(y - 0.25) * d, 1.45, hero.pos.z + Math.cos(y - 0.25) * d); l.set(hero.pos.x, 1.5, hero.pos.z); k = 12; fov = 48;
       }
+      else if (this.view === 'race') { p.set(0.4, 2.15, 4.9); l.set(0.2, 0.5, -5); k = 5; fov = 54; }
       else if (this.view === 'catch' && G) {
         const f = m.fielders[G.f], n = Math.hypot(f.x, f.z + 8) || 1; p.set(f.x - (f.x / n) * 5.4, 1.75, f.z - ((f.z + 8) / n) * 5.4); l.set(f.x, 1.95, f.z); k = 8; fov = 52;
       }

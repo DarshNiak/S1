@@ -29,8 +29,9 @@ function world(n: number, lag: number, seed = 1, cut: string[] = []) {
     for (const p of ph) { const r = p.r; if (asleep.has(r.me.id)) continue; r.tick(dt); const m = r.match;
       if (m && m.phase === 'ready' && m.mine && !m.userBats && m.pt > 0.5) r.bowl({ type: p.rng.chance(0.4) ? 'spin' : 'fast', x: p.rng.range(-0.4, 0.5), z: p.rng.range(-7, -2), pace: p.rng.next(), curl: p.rng.range(-1, 1) });
       if (m && m.phase === 'flight' && m.mine && m.userBats && m.read && !m.swing) { if (p.plan?.b !== m.ballNo) p.plan = { b: m.ballNo, at: m.read.t - LEAD + p.rng.gauss() * 0.05, a: p.rng.range(-1.2, 1.2), p: p.rng.next() }; if (m.ft >= p.plan.at) r.shot({ kind: 'swing', angle: p.plan.a, power: p.plan.p, at: m.ft }); }
+      if (m?.offer && r.caller === r.me.id && p.rng.chance(0.15)) r.call();
       if (m?.catching && m.hitT >= m.grab!.t + p.grabErr) r.tapCatch(); if (m && !m.catching) p.grabErr = p.rng.gauss() * 0.12;
-      r.drive(dt, e => { if (e.k === 'out' || e.k === 'runs' || e.k === 'six' || e.k === 'four' || e.k === 'wide' || e.k === 'drop' || e.k === 'skyer') p.log.push(e.k + (e.k === 'runs' ? e.n : e.k === 'skyer' ? e.who : '')); });
+      r.drive(dt, e => { if (e.k === 'out' || e.k === 'runs' || e.k === 'six' || e.k === 'four' || e.k === 'wide' || e.k === 'drop' || e.k === 'skyer' || e.k === 'call' || e.k === 'home') p.log.push(e.k + (e.k === 'runs' ? e.n : e.k === 'skyer' ? e.who : e.k === 'out' ? e.how : '')); });
     }
   };
   const until = (f: () => boolean, max: number) => { for (let t = 0; t < max; t += 1 / 30) { if (f()) return true; step(); } return f(); };
@@ -45,9 +46,25 @@ describe('a room of friends', () => {
       const { ph, until } = world(6, 0.12, 200 + k); until(() => ph.every(p => p.r.players.length === 6), 20); ph[0].r.startGame('normal');
       expect(until(() => { for (const p of ph) { const m = p.r.match; if (m?.grab) expect([m.bowler, ...m.others]).toContain(m.grab.who); } return ph.every(p => p.r.match?.phase === 'over'); }, 900)).toBe(true);
       for (const p of ph) { expect(p.log).toEqual(ph[0].log); expect(p.r.fixes + p.r.jumps).toBe(0); }
-      ph[0].log.forEach((e, i) => { if (e.startsWith('skyer')) { n++; who.add(e); if (ph[0].log[i + 1] === 'out') out++; } });
+      ph[0].log.forEach((e, i) => { if (e.startsWith('skyer')) { n++; who.add(e); if (ph[0].log[i + 1] === 'outcaught') out++; } });
     }
     expect(n).toBeGreaterThan(5); expect(who.size).toBeGreaterThan(2); expect(out).toBeGreaterThan(0); expect(out).toBeLessThan(n);
+  });
+  it('the waiting batter calls the risky runs, and every phone sees the same race', () => {
+    let calls = 0, home = 0, out = 0;
+    for (let k = 0; k < 8; k++) {
+      const n = 2 + (k % 5), { ph, until } = world(n, [0.03, 0.12, 0.25][k % 3], 400 + k); until(() => ph.every(p => p.r.players.length === n), 20); ph[0].r.startGame('normal');
+      expect(until(() => ph.every(p => p.r.match?.phase === 'over'), 900)).toBe(true);
+      for (const p of ph) { expect(p.log).toEqual(ph[0].log); expect(p.r.fixes + p.r.jumps).toBe(0); }
+      for (const e of ph[0].log) { calls += +(e === 'call'); home += +(e === 'home'); out += +(e === 'outrunout'); }
+    }
+    expect(calls).toBeGreaterThan(8); expect(home).toBeGreaterThan(2); expect(out).toBeGreaterThan(0);
+  });
+  it('plays on when the runner\'s phone goes to sleep while the ball is in play', () => {
+    const { ph, until, asleep } = world(4, 0.05, 500); until(() => ph.every(p => p.r.players.length === 4), 20); ph[0].r.startGame('normal');
+    expect(until(() => { const m = ph[0].r.match!; return m.phase === 'live' && !!m.contact && !m.grab && ph[0].r.caller !== 'p0'; }, 300)).toBe(true);
+    const m = ph[0].r.match!, b = m.ballNo; asleep.add(ph[0].r.caller); expect(until(() => m.ballNo > b || m.phase === 'break', 12)).toBe(true);
+    asleep.clear(); expect(until(() => ph.every(p => p.r.match?.phase === 'over'), 900)).toBe(true); for (const p of ph) expect(score(p)).toBe(score(ph[0]));
   });
   it('does not wait for ever for a catcher whose phone went to sleep', () => {
     let tried = 0;

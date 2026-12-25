@@ -10,14 +10,14 @@ export interface Bill { windows: number; lost: number; drops: number; best: numb
 export class Ui {
   private $: Record<string, HTMLElement> = {}; private says: { el: HTMLElement; at: () => { x: number; y: number } | null; until: number }[] = []; private shoutT = 0; private timingT = 0;
   level: Level = (localStorage.getItem('rs.level') as Level) || 'normal'; ball: 'fast' | 'spin' = 'fast';
-  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void; friends(): void; lobby(): void; react(n: number): void }) {
+  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void; friends(): void; lobby(): void; run(): void; react(n: number): void }) {
     if (!['chill', 'normal', 'pro'].includes(this.level)) this.level = 'normal';
     root.innerHTML = `
       <div class="top hide" id="hud"><div class="board"><div class="l"><div class="score" id="score"></div><div><div class="overs" id="overs"></div><div class="need" id="need"></div></div></div><div class="dots" id="dots"></div></div>
         <div class="side"><button class="round" id="quit" aria-label="Back to menu">${I.x}</button><button class="round mute" aria-label="Sound on or off"></button></div></div>
       <div id="shout" aria-live="polite"></div><div id="gun" class="hide"></div>
       <div id="timing" class="hide"><span></span><div><em></em></div></div>
-      <div id="hand" class="hand hide">👆</div><div id="tip" class="hide"></div>
+      <div id="hand" class="hand hide">👆</div><div id="tip" class="hide"></div><button id="run" class="hide"><b>RUN!</b><span></span></button>
       <div id="pad" class="hide"><p>Drag on the pitch to aim, flick the ball up</p><div id="toss"></div><div class="seg" id="type"><button data-v="fast">Fast</button><button data-v="spin">Spin</button></div></div>
       <div class="sheet" id="menu"><div class="logo"><b>ROOFTOP</b><b>SIXER</b></div><div class="card">
         <button class="big" data-play="match">Play match</button>
@@ -30,6 +30,7 @@ export class Ui {
     root.addEventListener('click', e => {
       const b = (e.target as HTMLElement).closest('button'); if (!b) return; sfx.tick();
       if (b.dataset.play) this.cb.play(b.dataset.play as Mode);
+      if (b.id === 'run') return; // reacts on touch, below
       if (b.id === 'quit' || b.dataset.go === 'menu') this.cb.quit();
       if (b.dataset.go === 'face') this.cb.face();
       if (b.dataset.go === 'friends') this.cb.friends(); if (b.dataset.go === 'lobby') this.cb.lobby(); if (b.dataset.r) this.cb.react(+b.dataset.r);
@@ -37,14 +38,18 @@ export class Ui {
       if (b.classList.contains('mute')) { setMuted(!muted); this.paint(); }
       const s = b.parentElement!.id; if (s === 'level') { this.level = b.dataset.v as Level; localStorage.setItem('rs.level', this.level); this.paint(); } if (s === 'type') { this.ball = b.dataset.v as 'fast'; this.paint(); }
     });
+    this.$.run.addEventListener('pointerdown', () => this.cb.run()); this.$.run.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') this.cb.run(); });
     this.paint();
   }
+  private offered = '';
+  /** One more run? */
+  offer(o: '' | 'good' | 'risky') { if (o === this.offered) return; const was = this.offered; this.offered = o; this.show('run', !!o); if (!o) return; this.$.run.className = o; this.$.run.lastElementChild!.textContent = o === 'good' ? 'Quick, one more' : 'Risky!'; if (!was) { this.show('tip', false); sfx.pop(); sfx.buzz(30); } }
   private paint() {
     this.root.querySelector('.mute')!.innerHTML = muted ? I.off : I.on;
     for (const [id, v] of [['level', this.level], ['type', this.ball]]) for (const b of this.$[id].querySelectorAll('button')) { b.classList.toggle('on', b.dataset.v === v); b.setAttribute('aria-pressed', String(b.dataset.v === v)); }
   }
   show(id: string, on: boolean) { this.$[id].classList.toggle('hide', !on); }
-  screen(s: 'menu' | 'game' | 'card') { this.show('menu', s === 'menu'); this.show('hud', s === 'game'); this.show('card', s === 'card'); if (s !== 'menu') this.show('net', false); if (s !== 'game') { this.show('react', false); this.tags([]); } if (s !== 'game') { this.show('pad', false); this.tip(''); this.show('gun', false); this.show('hand', false); this.show('timing', false); this.$.shout.innerHTML = ''; for (const o of this.says) o.el.remove(); this.says = []; } }
+  screen(s: 'menu' | 'game' | 'card') { this.show('menu', s === 'menu'); this.show('hud', s === 'game'); this.show('card', s === 'card'); if (s !== 'menu') this.show('net', false); if (s !== 'game') { this.show('react', false); this.tags([]); } if (s !== 'game') { this.offer(''); this.show('pad', false); this.tip(''); this.show('gun', false); this.show('hand', false); this.show('timing', false); this.$.shout.innerHTML = ''; for (const o of this.says) o.el.remove(); this.says = []; } }
   score(m: Match) {
     const i = m.innings, s = `${m.runs[i]}<small>/${m.wkts[i]}</small>`, el = this.$.score;
     if (el.innerHTML !== s) { el.innerHTML = s; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
