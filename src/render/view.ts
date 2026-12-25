@@ -278,4 +278,5 @@ export class View {
     this.cam.fov = this.fov - (this.stop > 0 ? 4 : 0); this.cam.updateProjectionMatrix(); this.cam.updateMatrixWorld();
   }
   private snap = false;
+  get closeUp() { return this.view === 'face'; }
 }

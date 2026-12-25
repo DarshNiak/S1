@@ -38,7 +38,7 @@ function ready() {
 }
 
 const head = (w: 'bowler' | 'keeper' | 'striker' | number) => () => (m ? view.project(view.headOf(w, m)) : null);
-view.onSmash = p => { bill.windows++; sfx.glass(); const q = p.clone(); q.y += 1.2; ui.say(pick(J.aunty), () => view.project(q), true, 2600); };
+view.onSmash = p => { bill.windows++; sfx.glass(); const q = p.clone(); q.y += 1.2; ui.say(pick(J.aunty), () => (view.closeUp ? null : view.project(q)), true, 2600); };
 
 function on(e: Ev) {
   const g = m!; view.on(e, g);
