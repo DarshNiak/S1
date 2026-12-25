@@ -128,8 +128,8 @@ export class Actor {
   }
   place(x: number, z: number, yaw: number) { this.pos.set(x, 0, z); this.last.copy(this.pos); this.yaw = yaw; this.vel.set(0, 0, 0); }
   /** Wear somebody's own head (null: back to the cartoon one). Without `hat` you see their hair instead of the pot. */
-  setFace(f: Face | null, hat = true) {
-    if (f === this.face && hat === this.hat) return; this.face = f; this.hat = hat; const b = this.base;
+  setFace(f: Face | null, hat = true): boolean {
+    if (f === this.face && hat === this.hat) return false; this.face = f; this.hat = hat; const b = this.base;
     if (this.own) { const m = this.own.mesh.material as MeshStandardMaterial; m.map?.dispose(); m.dispose(); this.own.mesh.geometry.dispose(); this.head.remove(this.own.mesh, ...this.hair); for (const h of this.hair) { h.geometry.dispose(); (h.material as MeshStandardMaterial).dispose(); } this.hair = []; this.own = null; }
     if (f) { this.own = makeHead(f); this.head.add(this.own.mesh); }
     if (f && f.hair !== 'none') {
@@ -138,7 +138,7 @@ export class Actor {
     }
     this.l = f ? { ...b, skin: f.skin, hair: f.hairColor, style: b.style === 'pot' && hat ? 'pot' : 'bald', sleeve: b.sleeve === b.skin ? f.skin : b.sleeve } : b;
     this.lift2 = this.own ? Math.max(0, -0.3 - this.own.chin) * 0.85 : 0; // room for the chin above the shoulders
-    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, this.own, f?.hair !== 'long'); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
+    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, this.own, f?.hair !== 'long'); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f; return true;
   }
   /** Blink, wink, laugh, sulk, raise an eyebrow. */
   private act(dt: number, time: number) {

@@ -1,5 +1,5 @@
 // Selfies: take or choose a photo, find the face in it, and turn its real shape into a cartoon head.
-// Everything happens on this phone: the photo and the shape stay in this browser and are never uploaded.
+// All of it happens on this phone. Only when you join a room with friends is your own head sent, straight to their phones.
 import type { FaceLandmarker } from '@mediapipe/tasks-vision';
 export type Who = 'you' | 'partner';
 export type Hair = 'short' | 'long' | 'none';
@@ -90,6 +90,24 @@ export async function loadFace(w: Who): Promise<Face | null> {
   } catch { return null; }
 }
 
+// ---------------------------------------------------------------- sending it to friends
+const sent = new WeakMap<Face, Record<string, unknown>>();
+/** Small enough for a phone link: a 512 px picture and rounded points, about 60 kB. */
+export function packFace(f: Face): Record<string, unknown> {
+  let p = sent.get(f); if (p) return p;
+  const c = canvas(512); c.getContext('2d')!.drawImage(f.canvas, 0, 0, 512, 512); const r = (a: number[]) => a.map(v => Math.round(v * 1e4) / 1e4);
+  p = { pts: r(f.pts), uv: r(f.uv), skin: f.skin, hairColor: f.hairColor, hair: f.hair, edge: f.edge, pic: c.toDataURL('image/jpeg', 0.84) }; sent.set(f, p); return p;
+}
+/** A short fingerprint, to see whether a friend already has this face. */
+export function faceHash(f: Face | null): string { if (!f) return ''; const s = JSON.stringify(packFace(f)); let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193); return (h >>> 0).toString(36); }
+/** What arrives from another phone is checked before it is used. */
+export async function unpackFace(p: any): Promise<Face | null> {
+  const nums = (a: unknown, n: number, lim: number) => Array.isArray(a) && a.length === n && a.every(v => typeof v === 'number' && Math.abs(v) <= lim), col = /^#[0-9a-f]{6}$/i;
+  if (!p || !nums(p.pts, N * 3, 5) || !nums(p.uv, N * 2, 3) || !col.test(p.skin) || !col.test(p.hairColor) || !['short', 'long', 'none'].includes(p.hair) || typeof p.pic !== 'string' || p.pic.length > 700000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(p.pic)) return null;
+  if (p.pts[454 * 3] - p.pts[234 * 3] < 0.05) return null; // not a head
+  try { const i = new Image(); i.src = p.pic; await i.decode(); const c = canvas(512); c.getContext('2d')!.drawImage(i, 0, 0, 512, 512); return { pts: p.pts, uv: p.uv, skin: p.skin, hairColor: p.hairColor, hair: p.hair, edge: nums(p.edge, RIM.length * 3, 255) ? p.edge : undefined, canvas: c }; } catch { return null; }
+}
+
 // ---------------------------------------------------------------- the sheet
 interface Hooks { set(w: Who, f: Face | null): void; preview(f: Face | null, w: Who): void; close(): void }
 export class FaceSheet {
@@ -134,7 +152,8 @@ export class FaceSheet {
     q('[data-f=remove]').classList.toggle('hide', !!f || !localStorage.getItem(key(this.who)));
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-w],[data-h]')) { const on = b.dataset.w ? b.dataset.w === this.who : b.dataset.h === f?.hair; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   }
-  show() { this.open = true; this.who = 'you'; this.el.classList.remove('hide'); getFinder().catch(() => {}); void this.start(); }
+  /** `alone`: in a room everybody adds their own face, so no partner */
+  show(alone = false) { this.el.classList.toggle('alone', alone); this.open = true; this.who = 'you'; this.el.classList.remove('hide'); getFinder().catch(() => {}); void this.start(); }
   hide() { this.open = false; this.stop(); this.face = null; this.h.preview(null, this.who); this.el.classList.add('hide'); this.h.close(); }
   private stop() { this.ask++; this.stream?.getTracks().forEach(t => t.stop()); this.stream = null; this.video.srcObject = null; }
   /** Your own face uses the front camera, a friend's the back one. */

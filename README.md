@@ -1,8 +1,8 @@
 https://darshniak.github.io/S1/
 # Rooftop Sixer
 
-Silly terrace cricket for phones, held upright. By RTE, Roof Top Entertainment. **This is a working prototype**: one player
-against the computer, built to get the ball, the bat and the controls right before multiplayer.
+Silly terrace cricket for phones, held upright. By RTE, Roof Top Entertainment. Play against the computer, or up to six friends, each on
+their own phone.
 
 ## Play
 - **Batting**: swipe where you want to hit, when the ring closes on the ball. Long swipe = in the air, short swipe = along
@@ -14,7 +14,7 @@ against the computer, built to get the ball, the bat and the controls right befo
 
 - **Add your face** (menu): take a selfie or choose a photo, for you and for your batting partner. The game finds 468 points on the
   face (MediaPipe Face Landmarker, running on the phone; about 8 MB, fetched only when this screen is opened) and builds a
-  head in that shape, with the photo as its skin and strands of hair in the person's colour (`src/face.ts`, `src/render/head.ts`). It blinks, winks, laughs and sulks. The photo stays in this browser; it is never uploaded.
+  head in that shape, with the photo as its skin and strands of hair in the person's colour (`src/face.ts`, `src/render/head.ts`). It blinks, winks, laughs and sulks. It stays on this phone unless you join a room with friends: then it goes straight to their phones, never to a server.
 
 ## Work on it
 `npm install`, then `npm run dev`; `npm test` checks the physics and plays whole matches; `npm run build` makes `dist/`.
@@ -30,7 +30,14 @@ Add `?test` to the address to stop the clock and drive it from a script with `__
 As in Rooftop Acres: every push to `main` (or the working branch) runs `.github/workflows/deploy.yml`, which tests, builds
 and puts the result on the `gh-pages` branch. GitHub Pages serves that branch.
 
-## Next: up to 6 players, no server
-The match takes only two messages, `BowlInput` and `ShotInput`, and the same seed and inputs always give the same match
-(tested). So Rooftop Acres' phone-to-phone transport (Trystero / WebRTC, `src/net/transport.ts` there) can carry them.
-There are six fielding characters, one per player. Faces are 468 points and a 384 px picture, small enough to send to friends' phones.
+## Up to 6 players, no server
+**Play with friends** makes a room with a 5-letter code (or an invitation link). Phones talk straight to each other over
+WebRTC (Trystero, as in Rooftop Acres; `src/net/transport.ts`). `src/net/room.ts` does the rest:
+
+- Two teams of up to three; batter and bowler change every 2 balls. An empty team is played by the computer.
+- Every phone runs the whole match. The batter's phone leads each ball, so a swipe is never late; the others follow just
+  behind it. At each new ball the host's phone sends the score and the dice, so a phone that slipped or came back is put right.
+- **Faces**: the list of players carries a fingerprint of each face. A phone that misses one asks its owner, or the host when
+  those two phones can't reach each other. About 60 kB each, kept only until the room closes.
+- If a phone goes quiet the computer plays its turns until it is back; if it was the host, the next player takes over.
+- Without a relay server a few strict networks can't connect. `?local` connects tabs of one browser instead, for testing.

@@ -2,12 +2,15 @@ import { muted, setMuted, sfx } from './audio';
 import { OVERS, WICKETS, type Level, type Match, type Mode } from './sim/match';
 
 const I = { x: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg>', on: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.500 8.500a5 5 0 010 7M19 6a9 9 0 010 12"/></svg>', off: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5"/></svg>' };
+/** what you can shout at your friends */
+export const REACT = ['😂', '🔥', '👏', '😭', '🥜'];
+export const TEAMS = ['Team Samosa', 'Team Jalebi'];
 export interface Bill { windows: number; lost: number; drops: number; best: number }
 
 export class Ui {
   private $: Record<string, HTMLElement> = {}; private says: { el: HTMLElement; at: () => { x: number; y: number } | null; until: number }[] = []; private shoutT = 0; private timingT = 0;
   level: Level = (localStorage.getItem('rs.level') as Level) || 'normal'; ball: 'fast' | 'spin' = 'fast';
-  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void }) {
+  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void; friends(): void; lobby(): void; react(n: number): void }) {
     if (!['chill', 'normal', 'pro'].includes(this.level)) this.level = 'normal';
     root.innerHTML = `
       <div class="top hide" id="hud"><div class="board"><div class="l"><div class="score" id="score"></div><div><div class="overs" id="overs"></div><div class="need" id="need"></div></div></div><div class="dots" id="dots"></div></div>
@@ -19,15 +22,17 @@ export class Ui {
       <div class="sheet" id="menu"><div class="logo"><b>ROOFTOP</b><b>SIXER</b></div><div class="card">
         <button class="big" data-play="match">Play match</button>
         <div class="two"><button class="big" data-play="bat">Batting practice</button><button class="big" data-play="bowl">Bowling practice</button></div>
+        <button class="big friends" data-go="friends">Play with friends</button>
         <button class="big faceb" data-go="face">Add your face</button>
         <div class="seg" id="level"><button data-v="chill">Chill</button><button data-v="normal">Normal</button><button data-v="pro">Pro</button></div></div></div>
-      <div class="sheet hide" id="card"></div><div class="sheet hide" id="face"></div>`;
+      <div class="sheet hide" id="card"></div><div class="sheet hide" id="face"></div><div class="sheet hide" id="net"></div><div id="react" class="hide">${REACT.map((r, i) => `<button data-r="${i}" aria-label="Send ${r}">${r}</button>`).join('')}</div>`;
     for (const e of root.querySelectorAll<HTMLElement>('[id]')) this.$[e.id] = e;
     root.addEventListener('click', e => {
       const b = (e.target as HTMLElement).closest('button'); if (!b) return; sfx.tick();
       if (b.dataset.play) this.cb.play(b.dataset.play as Mode);
       if (b.id === 'quit' || b.dataset.go === 'menu') this.cb.quit();
       if (b.dataset.go === 'face') this.cb.face();
+      if (b.dataset.go === 'friends') this.cb.friends(); if (b.dataset.go === 'lobby') this.cb.lobby(); if (b.dataset.r) this.cb.react(+b.dataset.r);
       if (b.dataset.go === 'resume') this.cb.resume();
       if (b.classList.contains('mute')) { setMuted(!muted); this.paint(); }
       const s = b.parentElement!.id; if (s === 'level') { this.level = b.dataset.v as Level; localStorage.setItem('rs.level', this.level); this.paint(); } if (s === 'type') { this.ball = b.dataset.v as 'fast'; this.paint(); }
@@ -39,16 +44,37 @@ export class Ui {
     for (const [id, v] of [['level', this.level], ['type', this.ball]]) for (const b of this.$[id].querySelectorAll('button')) { b.classList.toggle('on', b.dataset.v === v); b.setAttribute('aria-pressed', String(b.dataset.v === v)); }
   }
   show(id: string, on: boolean) { this.$[id].classList.toggle('hide', !on); }
-  screen(s: 'menu' | 'game' | 'card') { this.show('menu', s === 'menu'); this.show('hud', s === 'game'); this.show('card', s === 'card'); if (s !== 'game') { this.show('pad', false); this.tip(''); this.show('gun', false); this.show('hand', false); this.show('timing', false); this.$.shout.innerHTML = ''; for (const o of this.says) o.el.remove(); this.says = []; } }
+  screen(s: 'menu' | 'game' | 'card') { this.show('menu', s === 'menu'); this.show('hud', s === 'game'); this.show('card', s === 'card'); if (s !== 'menu') this.show('net', false); if (s !== 'game') { this.show('react', false); this.tags([]); } if (s !== 'game') { this.show('pad', false); this.tip(''); this.show('gun', false); this.show('hand', false); this.show('timing', false); this.$.shout.innerHTML = ''; for (const o of this.says) o.el.remove(); this.says = []; } }
   score(m: Match) {
     const i = m.innings, s = `${m.runs[i]}<small>/${m.wkts[i]}</small>`, el = this.$.score;
     if (el.innerHTML !== s) { el.innerHTML = s; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
     const b = m.balls[i]; this.$.overs.textContent = m.mode === 'match' ? `Over ${Math.floor(b / 6)}.${b % 6} of ${OVERS}` : `${b} ball${b === 1 ? '' : 's'}`;
-    this.$.need.textContent = m.mode !== 'match' ? (m.userBats ? 'Practice: no pressure' : 'Practice: get them out') : m.target ? `${m.userBats ? 'You' : 'They'} need ${Math.max(0, m.target - m.runs[1])} off ${OVERS * 6 - b}` : `${WICKETS - m.wkts[i]} wickets left`;
+    this.$.need.textContent = m.mode !== 'match' ? (m.userBats ? 'Practice: no pressure' : 'Practice: get them out') : m.target ? `${m.seats ? TEAMS[1] : m.userBats ? 'You' : 'They'} need${m.seats ? 's' : ''} ${Math.max(0, m.target - m.runs[1])} off ${OVERS * 6 - b}` : `${WICKETS - m.wkts[i]} wickets left`;
     const n = m.log.filter(x => x !== 'wd').length; this.$.dots.innerHTML = m.log.slice(-7).map(x => `<i class="${x === '4' ? 'x4' : x === '6' ? 'x6' : x === 'W' ? 'w' : ''}">${x}</i>`).join('') + '<i class="e"></i>'.repeat(Math.max(0, Math.min(7 - Math.min(7, m.log.length), 6 - n)));
   }
+  /** Who bowls to whom, face to face. */
+  versus(a: { name: string; face: HTMLElement | null }, b: { name: string; face: HTMLElement | null }, title: string) {
+    this.shout(title, '', '#ff8a3d', true, 2300); const box = document.createElement('div'); box.className = 'vs';
+    [a, b].forEach((p, i) => { const d = document.createElement('div'), n = document.createElement('em'); n.textContent = p.name; const f = p.face ?? Object.assign(document.createElement('i'), { textContent: '🙂' }); d.append(f, n); box.append(d); if (!i) box.append(Object.assign(document.createElement('u'), { textContent: 'vs' })); }); this.$.shout.append(box);
+  }
+  /** Names over heads. */
+  tags(list: { name: string; at: { x: number; y: number } | null }[]) {
+    list.forEach((t, i) => { for (const o of list.slice(0, i)) if (t.at && o.at && Math.abs(t.at.x - o.at.x) < 64 && Math.abs(t.at.y - o.at.y) < 22) t.at = { x: t.at.x, y: o.at.y - 23 }; });
+    while (this.names.length < list.length) { const e = document.createElement('div'); e.className = 'tag'; this.root.prepend(e); this.names.push(e); }
+    if (this.$.shout.querySelector('.vs')) list = [];
+    this.names.forEach((e, i) => { const t = list[i], on = !!t?.at && t.at.y > 120 && t.at.x > 8 && t.at.x < this.root.clientWidth - 8; e.style.display = on ? '' : 'none'; if (on) { if (e.textContent !== t.name) e.textContent = t.name; e.style.left = `${t.at!.x}px`; e.style.top = `${t.at!.y}px`; } });
+  }
+  private names: HTMLElement[] = [];
+  /** The break and the end of a match between friends. */
+  netCard(m: Match, bill: Bill, host: boolean) {
+    const c = this.$.card, [a, b] = m.runs, me = m.side; if (m.phase === 'break') c.innerHTML = `<div class="card"><h2>${TEAMS[0]} made ${a}</h2><p>${TEAMS[1]} needs ${a + 1} to win.</p><p>${me < 0 ? '' : me === 1 ? 'Your team bats now. ' : 'Your team bowls now. '}Starting in a moment…</p></div>`;
+    else c.innerHTML = `<div class="card"><h2>${a === b ? 'It\'s a tie!' : me < 0 ? `${TEAMS[a > b ? 0 : 1]} won!` : m.result === 'win' ? 'Your team won!' : 'Your team lost'}</h2><p>${a === b ? 'Nobody happy. Play again.' : 'Losers buy the samosas.'}</p>
+      <div class="bill"><div><span>${TEAMS[0]}</span><span>${a}/${m.wkts[0]}</span></div><div><span>${TEAMS[1]}</span><span>${b}/${m.wkts[1]}</span></div>${bill.best ? `<div><span>Longest six</span><span>${bill.best} m</span></div>` : ''}<div><span>Aunty's bill</span><span>₹${bill.windows * 850 + bill.lost * 40 + bill.drops * 10}</span></div></div>
+      ${host ? '<button class="big" data-go="lobby">Back to the team</button>' : '<p>The host can start another match.</p>'}<div class="two" style="grid-template-columns:1fr"><button class="big" data-go="menu">Leave</button></div></div>`;
+    this.screen('card');
+  }
   shout(big: string, small = '', color = '#ff4d6d', little = false, ms = 1700) { this.show('gun', false); const e = this.$.shout; e.className = little ? 's' : ''; e.style.setProperty('--c', color); e.innerHTML = `<b>${big}</b>${small ? `<span>${small}</span>` : ''}`; this.shoutT = performance.now() + ms; }
-  say(text: string, at: () => { x: number; y: number } | null, loud = false, ms = 1900) { const el = document.createElement('div'); el.className = 'say' + (loud ? ' loud' : ''); el.textContent = text; this.root.prepend(el); this.says.push({ el, at, until: performance.now() + ms }); }
+  say(text: string, at: () => { x: number; y: number } | null, loud = false, ms = 1900, cls = '') { const el = document.createElement('div'); el.className = 'say ' + cls + (loud ? ' loud' : ''); el.textContent = text; this.root.prepend(el); this.says.push({ el, at, until: performance.now() + ms }); }
   tip(t: string) { this.$.tip.textContent = t; this.show('tip', !!t); }
   gun(kmh: number, name: string) { const g = this.$.gun; g.innerHTML = `${kmh}<small>${name}</small>`; g.classList.remove('hide'); g.style.animation = 'none'; void g.offsetWidth; g.style.animation = ''; }
   timing(err: number, w: number, perfect: number, reach: boolean) {

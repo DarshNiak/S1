@@ -1,6 +1,6 @@
 /** Small seeded random generator (mulberry32): same seed, same match on every phone. */
 export class Rng {
-  constructor(private s: number) {}
+  constructor(public s: number) {}
   next(): number {
     let t = (this.s = (this.s + 0x6d2b79f5) | 0);
     t = Math.imul(t ^ (t >>> 15), t | 1);

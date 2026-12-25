@@ -20,6 +20,8 @@ import { makeStage, ripple, std, SUN, type Stage } from './stage';
 
 const V = (x = 0, y = 0, z = 0) => new Vector3(x, y, z);
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+/** who stands where in the lobby ring, nearest the camera first (batters 0 and 1, then the crew) */
+const SPOTS = [0, 1, 7, 2, 6, 3, 5, 4];
 const ease = (k: number) => k * k * (3 - 2 * k);
 
 export class View {
@@ -27,6 +29,8 @@ export class View {
   stage: Stage; fx: Fx;
   private composer: EffectComposer; private bloom: UnrealBloomPass; private limbs: Limbs;
   private batters: Actor[]; private crew: Actor[]; private bats: Mesh[]; private batPos = [V(), V()]; private batDir = [V(0, -1, 0), V(0, -1, 0)];
+  /** in a match between friends: the third batter, watching from the side */
+  private bench: Actor;
   private ball: Mesh; ballPos = V(); private ballSq = 0; private blob: Mesh;
   private marker = new Group(); private cue = new Group(); private cueRing: Mesh; private cueDot: Mesh; aim = { x: 0.1, z: -5, show: false };
   private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' = 'menu';
@@ -40,6 +44,7 @@ export class View {
     const s = this.scene; this.stage = makeStage(s, r); this.fx = new Fx(s, this.stage); this.limbs = new Limbs(s);
     this.batters = [new Actor(s, CAST.bunty), new Actor(s, CAST.pinky)];
     this.crew = ['aunty', 'uncle', 'dadaji', 'chintu', 'boss', 'didi'].map(k => new Actor(s, CAST[k]));
+    this.bench = new Actor(s, CAST.bunty); this.bench.root.visible = false;
     this.bats = [batMesh(), batMesh()]; s.add(...this.bats);
     // a tennis ball with electrical tape round it
     this.ball = new Mesh(merge([paint(ballGeo(0.095, 26, 18), '#e2ff3d'), paint(ring(0.0935, 0.0085), '#ff3b5c'), paint(ring(0.0935, 0.0085), '#ff3b5c', { rot: [0, Math.PI / 2, 0] })]), std({ roughness: 0.5, emissive: '#b8e000', emissiveIntensity: 0.22 }));
@@ -95,10 +100,25 @@ export class View {
   private kick(a: number) { if (!this.calm) this.shake = Math.max(this.shake, a); }
 
   faces: Record<Who, Face | null> = { you: null, partner: null };
+  /** faces of the people in the room, by player id; the players standing on the roof while the lobby is open */
+  friends = new Map<string, Face>(); gang: string[] | null = null; private who = new Map<string, Actor>();
+  /** just above a player's head, in canvas pixels */
+  above(id: string) { const a = this.who.get(id); return a && this.view !== 'face' ? this.project({ x: a.pos.x, y: 1.95, z: a.pos.z }) : null; }
   /** A face being tried on: shown big, turning, without the pot. */
   trying: Face | null = null;
   /** Your side wears the selfies: both batters while you bat, the bowler while you bowl. */
   private wear(m: Match | null) {
+    if (m?.seats && !this.trying) { // friends: every player's own head, on whoever they are this ball
+      const F = (id?: string) => (id && this.friends.get(id)) || null; this.who.clear();
+      const put = (a: Actor, id: string | undefined) => { if (id) this.who.set(id, a); return a.setFace(F(id)); };
+      this.bench.root.visible = m.waiting.length > 1; if (m.waiting[1]) this.who.set(m.waiting[1], this.bench);
+      // building a head takes a moment, so one per frame
+      void (put(this.batters[0], m.batter) || put(this.crew[BOWLER], m.bowler) || put(this.batters[1], m.waiting[0]) || put(this.crew[2], m.others[0]) || put(this.crew[3], m.others[1]) || (m.waiting[1] && this.bench.setFace(F(m.waiting[1]))) || this.crew[KEEPER].setFace(null) || this.crew[4].setFace(null) || this.crew[5].setFace(null));
+      return;
+    }
+    this.bench.root.visible = false;
+    if (!m && this.gang && !this.trying) { const all = [...this.batters, ...this.crew]; this.who.clear(); let did = false; SPOTS.forEach((n, i) => { const id = this.gang![i]; if (id) this.who.set(id, all[n]); if (!did) did = all[n].setFace((id && this.friends.get(id)) || null); }); return; }
+    for (const a of this.crew) if (a !== this.crew[BOWLER]) a.setFace(null);
     const bat = !m || m.userBats; this.batters[0].setFace(this.trying ?? (bat ? this.faces.you : null), !this.trying); this.batters[1].setFace(bat ? this.faces.partner : null); this.crew[BOWLER].setFace(bat ? null : this.faces.you);
   }
   /** The hero of the moment, for a close-up once the ball is dead: your striker, or you as the bowler. */
@@ -198,6 +218,7 @@ export class View {
       }
       this.batSwing(m, a, i, on && !run && a.anim === 'bat', dt); a.update(dt, t, L);
     });
+    if (this.bench.root.visible) { const a = this.bench; a.pos.set(-4.6, 0, -4.5); a.yaw = Math.PI / 2; a.look.copy(bp); a.play(big ? 'dance' : out ? 'sad' : 'idle'); a.update(dt, t, L); }
     L.end();
   }
   /** The swing: stance, back-lift, through the ball, and a big round follow-through. */
@@ -241,11 +262,11 @@ export class View {
   // ---------------------------------------------------------------- helpers on the pitch
   private cues(m: Match | null, t: number) {
     this.marker.visible = this.cue.visible = false; if (!m) return;
-    if (m.phase === 'ready' && !m.userBats) { this.marker.visible = true; this.marker.position.set(this.aim.x, 0.06, this.aim.z); this.marker.scale.setScalar(1.35 + Math.sin(t * 6) * 0.1); }
+    if (m.phase === 'ready' && !m.userBats && m.mine) { this.marker.visible = true; this.marker.position.set(this.aim.x, 0.06, this.aim.z); this.marker.scale.setScalar(1.35 + Math.sin(t * 6) * 0.1); }
     if (m.phase !== 'flight' || !m.read) return;
     const r = m.read;
     if (m.ball.bounces === 0 && (this.showBounce || !m.userBats)) { this.marker.visible = true; this.marker.position.set(r.bounceX, 0.06, r.bounceZ); this.marker.scale.setScalar(0.75); }
-    if (!m.userBats || !this.showCue || m.swing) return;
+    if (!m.userBats || !m.mine || !this.showCue || m.swing) return;
     // the ring closes on the spot where the ball will be: swipe when it shuts
     const left = r.t - LEAD - m.ft, w = m.lv.bat; if (left < -w.window * 0.7) return;
     this.cue.visible = true; this.cue.position.set(r.x, r.y, -1.6); this.cue.quaternion.copy(this.cam.quaternion);
@@ -256,7 +277,7 @@ export class View {
   // ---------------------------------------------------------------- cameras
   private camera(dt: number, m: Match | null) {
     const p = V(), l = V(); let k = 4, fov = 56; const bp = this.ballPos;
-    if (!m || m.phase === 'break' || m.phase === 'over') { const a = this.time * 0.13; p.set(Math.sin(a) * 2.2, 2.6, 2.6); l.set(0, 0.35, -8); if (m) p.set(Math.sin(a) * 3, 5, 9); k = 2.2; fov = 52; if (this.trying) { p.set(0, 1.42, -2.55); l.set(0, 0.98, -5); k = 6; fov = 46; } this.view = 'menu'; }
+    if (!m || m.phase === 'break' || m.phase === 'over') { const a = this.time * 0.13; p.set(Math.sin(a) * 2.2, 2.6, 2.6); l.set(0, 0.35, -8); if (m) p.set(Math.sin(a) * 3, 5, 9); k = 2.2; fov = 52; if (!m && this.gang) { p.set(Math.sin(a) * 0.6, 2.5, 2.4); l.set(0, -2.2, -8); } if (this.trying) { p.set(0, 1.42, -2.55); l.set(0, 0.98, -5); k = 6; fov = 46; } this.view = 'menu'; }
     else {
       if (m.phase === 'ready' || m.phase === 'runup') { const was = this.view; this.view = m.userBats ? 'bat' : 'bowl'; if (was !== this.view && was !== 'menu') this.snap = true; }
       if (this.view === 'bat') { p.set(0.42, 2.45, 4.5); l.set(0.12, 0.62, -8); k = 5; if (m.phase === 'flight') { l.x += Math.max(-0.4, Math.min(0.4, bp.x * 0.3)); } }
