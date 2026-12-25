@@ -1,8 +1,9 @@
 // The gang. Big wobbly heads, rubber-hose arms and legs (worked out each frame from where the hands and feet are).
 // The head is its own group with the face on the front, so a player's selfie can replace it later.
-import { BufferGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SphereGeometry, Vector3, type Scene } from 'three';
+import { BufferGeometry, CanvasTexture, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, SphereGeometry, SRGBColorSpace, Vector3, type Scene } from 'three';
 import { ball, box, cyl, merge, paint, pill, ring } from './geo';
 import { std } from './stage';
+import { OVAL, type Face } from '../face';
 
 const UP = new Vector3(0, 1, 0), a1 = new Vector3(), a2 = new Vector3(), a3 = new Vector3(), a4 = new Vector3(), q = new Quaternion(), m = new Matrix4(), s1 = new Vector3(), col = new Color();
 export const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
@@ -62,20 +63,33 @@ export const CAST: Record<string, Look> = {
   didi: { skin: '#d79b6e', top: '#06d6a0', legs: '#5a4fcf', shoe: '#ffd23f', hair: '#4a2c22', style: 'pony' },
 };
 
-function headGeo(l: Look): BufferGeometry {
+/** The front of the head, as a curved picture frame for a selfie. */
+const faceGeo = (() => {
+  const g = new PlaneGeometry(2, 2, 22, 22), p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv, R = 0.3325;
+  for (let i = 0; i < p.count; i++) {
+    const a = p.getX(i), b = p.getY(i), u = a * Math.sqrt(1 - (b * b) / 2), v = b * Math.sqrt(1 - (a * a) / 2); // square to disc
+    const x = u * 0.285, y = v * 0.275 - 0.045, z = Math.sqrt(R * R - x * x - y * y);
+    p.setXYZ(i, x, y * 0.97, z * 0.95); n.setXYZ(i, x / R, y / R, z / R); uv.setXY(i, 0.5 + u * OVAL.x, 0.5 + v * OVAL.y);
+  }
+  return g;
+})();
+
+/** `bare`: no drawn features, a photo goes there. */
+function headGeo(l: Look, bare = false): BufferGeometry {
   const R = 0.33, p: BufferGeometry[] = [paint(ball(R, 32, 24), l.skin, { scale: [1, 0.97, 0.95] })];
   const cap = (c: string, th: number, k = 1.05, tilt = -0.35, y = 0.01) => p.push(paint(new SphereGeometry(R * k, 30, 14, 0, Math.PI * 2, 0, th), c, { at: [0, y, 0], rot: [tilt, 0, 0], scale: [1, 1, 0.97] }));
   for (const s of [-1, 1]) {
     p.push(paint(ball(0.07, 12, 10), l.skin, { at: [s * 0.32, -0.01, 0], scale: [0.6, 1, 0.8] }));
+    if (bare) continue;
     p.push(paint(ball(0.088, 18, 14), '#ffffff', { at: [s * 0.122, 0.055, 0.248], scale: [1, 1.12, 0.62] }));
     p.push(paint(pill(0.017, 0.085), l.style === 'bald' && l.beard ? '#f3f0ea' : l.hair, { at: [s * 0.13, 0.19, 0.266], rot: [0, 0, Math.PI / 2 + s * 0.22] }));
     p.push(paint(ball(0.05, 10, 8), '#ff8f80', { at: [s * 0.2, -0.07, 0.218], scale: [1, 0.7, 0.4] }));
   }
-  p.push(paint(ball(0.05, 14, 10), l.skin, { at: [0, -0.035, 0.325], scale: [1, 0.9, 1] }));
-  p.push(paint(ring(0.075, 0.015, Math.PI), '#7a2f2a', { at: [0, -0.11, 0.283], rot: [0.25, 0, Math.PI] }));
-  if (l.tash) for (const s of [-1, 1]) p.push(paint(ball(0.07, 14, 10), l.hair, { at: [s * 0.062, -0.088, 0.318], scale: [1.3, 0.52, 0.55], rot: [0, s * 0.3, s * 0.3] }));
-  if (l.beard) p.push(paint(ball(0.21, 18, 12), l.hair, { at: [0, -0.21, 0.13], scale: [1.05, 0.85, 0.85] }), ...[-1, 1].map(s => paint(ball(0.06, 10, 8), l.hair, { at: [s * 0.055, -0.092, 0.31], scale: [1.2, 0.5, 0.6] })));
-  if (l.specs) for (const s of [-1, 1]) p.push(paint(ring(0.105, 0.014), '#3a2a24', { at: [s * 0.124, 0.05, 0.31] }), paint(box(0.012, 0.014, 0.28, 0.005, 1), '#3a2a24', { at: [s * 0.265, 0.06, 0.17], rot: [0, s * 0.35, 0] }));
+  if (!bare) p.push(paint(ball(0.05, 14, 10), l.skin, { at: [0, -0.035, 0.325], scale: [1, 0.9, 1] }));
+  if (!bare) p.push(paint(ring(0.075, 0.015, Math.PI), '#7a2f2a', { at: [0, -0.11, 0.283], rot: [0.25, 0, Math.PI] }));
+  if (l.tash && !bare) for (const s of [-1, 1]) p.push(paint(ball(0.07, 14, 10), l.hair, { at: [s * 0.062, -0.088, 0.318], scale: [1.3, 0.52, 0.55], rot: [0, s * 0.3, s * 0.3] }));
+  if (l.beard && !bare) p.push(paint(ball(0.21, 18, 12), l.hair, { at: [0, -0.21, 0.13], scale: [1.05, 0.85, 0.85] }), ...[-1, 1].map(s => paint(ball(0.06, 10, 8), l.hair, { at: [s * 0.055, -0.092, 0.31], scale: [1.2, 0.5, 0.6] })));
+  if (l.specs && !bare) for (const s of [-1, 1]) p.push(paint(ring(0.105, 0.014), '#3a2a24', { at: [s * 0.124, 0.05, 0.31] }), paint(box(0.012, 0.014, 0.28, 0.005, 1), '#3a2a24', { at: [s * 0.265, 0.06, 0.17], rot: [0, s * 0.35, 0] }));
   if (l.style === 'bald') p.push(paint(new SphereGeometry(R * 1.03, 24, 6, Math.PI * 1.02, Math.PI * 0.96, 1.6, 0.42), l.hair, { scale: [1.01, 0.97, 0.97] }));
   if (l.style === 'short') { cap(l.hair, 1.42); p.push(paint(ball(0.17, 14, 10), l.hair, { at: [0.08, 0.27, 0.14], scale: [1.2, 0.55, 0.8] })); }
   if (l.style === 'bun') { cap(l.hair, 1.5, 1.05, -0.5); p.push(paint(ball(0.155, 16, 12), l.hair, { at: [0, 0.27, -0.24] }), paint(ring(0.1, 0.03), '#ff8fab', { at: [0, 0.2, -0.2], rot: [-0.8, 0, 0] })); }
@@ -107,7 +121,7 @@ export type Anim = 'idle' | 'ready' | 'run' | 'bowl' | 'pick' | 'throw' | 'catch
 const shared = rim(std({ roughness: 0.55 }));
 
 export class Actor {
-  readonly root = new Group(); private body: Mesh; private head = new Group(); private pupils: Mesh;
+  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private photo: Mesh | null = null; private face: Face | null = null; l: Look;
   pos = new Vector3(); yaw = 0; anim: Anim = 'idle'; t = 0;
   /** what the eyes and head follow */
   look = new Vector3(0, 1, -8);
@@ -118,11 +132,20 @@ export class Actor {
   private ph = Math.random() * 9; private stride = 0; private last = new Vector3(); private lx = 0; private lz = 0;
   private hip = 0.5; private pitch = 0; private roll = 0; private hR = new Vector3(0.34, 0.6, 0); private hL = new Vector3(-0.34, 0.6, 0); private fR = new Vector3(0.13, 0, 0); private fL = new Vector3(-0.13, 0, 0);
   private bx = 0; private bz = 0; private bvx = 0; private bvz = 0; private vel = new Vector3(); private lift = 0;
-  constructor(scene: Object3D, readonly l: Look) {
-    this.body = new Mesh(bodyGeo(l), shared); const h = new Mesh(headGeo(l), shared); this.pupils = new Mesh(pupilGeo(), shared);
+  constructor(scene: Object3D, private readonly base: Look) {
+    const l = (this.l = base);
+    this.body = new Mesh(bodyGeo(l), shared); const h = new Mesh(headGeo(l), shared); this.skull = h; this.pupils = new Mesh(pupilGeo(), shared);
     this.body.castShadow = h.castShadow = true; this.head.add(h, this.pupils); this.root.add(this.body, this.head); scene.add(this.root);
   }
   place(x: number, z: number, yaw: number) { this.pos.set(x, 0, z); this.last.copy(this.pos); this.yaw = yaw; this.vel.set(0, 0, 0); }
+  /** Wear somebody's selfie (null: back to the cartoon face). */
+  setFace(f: Face | null) {
+    if (f === this.face) return; this.face = f; const b = this.base;
+    this.l = f ? { ...b, skin: f.skin, sleeve: b.sleeve === b.skin ? f.skin : b.sleeve } : b;
+    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, !!f); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
+    if (this.photo) { const m = this.photo.material as MeshStandardMaterial; m.map?.dispose(); m.dispose(); this.head.remove(this.photo); this.photo = null; }
+    if (f) { const t = new CanvasTexture(f.canvas); t.colorSpace = SRGBColorSpace; t.anisotropy = 4; this.photo = new Mesh(faceGeo, rim(new MeshStandardMaterial({ map: t, roughness: 0.55 }))); this.head.add(this.photo); }
+  }
   play(a: Anim) { if (a !== this.anim) { this.anim = a; this.t = 0; } }
 
   update(dt: number, time: number, limbs: Limbs) {

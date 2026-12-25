@@ -2,6 +2,7 @@ import '@fontsource/baloo-2/latin-700.css';
 import '@fontsource/baloo-2/latin-800.css';
 import './style.css';
 import { sfx } from './audio';
+import { FaceSheet, loadFace } from './face';
 import { Input } from './input';
 import { J, pick } from './jokes';
 import { DT } from './sim/ball';
@@ -20,8 +21,12 @@ const ui = new Ui($('ui'), {
     view.showCue = ui.level !== 'pro' || mode === 'bat'; view.showBounce = ui.level !== 'pro'; view.stage.mend(); view.begin(m); view.aim.x = 0.1; view.aim.z = -5; lessons = 0; ui.screen('game'); ui.score(m); ready();
   },
   quit() { m = null; ui.screen('menu'); },
+  face() { ui.show('menu', false); faces.show(); },
   resume() { if (!m) return; m.resume(); ui.screen('game'); ui.score(m); ready(); },
 });
+
+const faces = new FaceSheet($('face'), (w, f) => { view.faces[w] = f; }, () => ui.show('menu', true));
+for (const w of ['you', 'partner'] as const) void loadFace(w).then(f => { if (f) view.faces[w] = f; });
 
 /** Hints for the ball that is about to be bowled. */
 function ready() {

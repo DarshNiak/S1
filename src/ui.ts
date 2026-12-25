@@ -7,7 +7,7 @@ export interface Bill { windows: number; lost: number; drops: number; best: numb
 export class Ui {
   private $: Record<string, HTMLElement> = {}; private says: { el: HTMLElement; at: () => { x: number; y: number } | null; until: number }[] = []; private shoutT = 0; private timingT = 0;
   level: Level = (localStorage.getItem('rs.level') as Level) || 'normal'; ball: 'fast' | 'spin' = 'fast';
-  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void }) {
+  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void }) {
     if (!['chill', 'normal', 'pro'].includes(this.level)) this.level = 'normal';
     root.innerHTML = `
       <div class="top hide" id="hud"><div class="board"><div class="l"><div class="score" id="score"></div><div><div class="overs" id="overs"></div><div class="need" id="need"></div></div></div><div class="dots" id="dots"></div></div>
@@ -19,13 +19,15 @@ export class Ui {
       <div class="sheet" id="menu"><div class="logo"><b>ROOFTOP</b><b>SIXER</b></div><div class="card">
         <button class="big" data-play="match">Play match</button>
         <div class="two"><button class="big" data-play="bat">Batting practice</button><button class="big" data-play="bowl">Bowling practice</button></div>
+        <button class="big faceb" data-go="face">Add your face</button>
         <div class="seg" id="level"><button data-v="chill">Chill</button><button data-v="normal">Normal</button><button data-v="pro">Pro</button></div></div></div>
-      <div class="sheet hide" id="card"></div>`;
+      <div class="sheet hide" id="card"></div><div class="sheet hide" id="face"></div>`;
     for (const e of root.querySelectorAll<HTMLElement>('[id]')) this.$[e.id] = e;
     root.addEventListener('click', e => {
       const b = (e.target as HTMLElement).closest('button'); if (!b) return; sfx.tick();
       if (b.dataset.play) this.cb.play(b.dataset.play as Mode);
       if (b.id === 'quit' || b.dataset.go === 'menu') this.cb.quit();
+      if (b.dataset.go === 'face') this.cb.face();
       if (b.dataset.go === 'resume') this.cb.resume();
       if (b.classList.contains('mute')) { setMuted(!muted); this.paint(); }
       const s = b.parentElement!.id; if (s === 'level') { this.level = b.dataset.v as Level; localStorage.setItem('rs.level', this.level); this.paint(); } if (s === 'type') { this.ball = b.dataset.v as 'fast'; this.paint(); }

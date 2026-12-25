@@ -13,6 +13,7 @@ import { BOWLER, KEEPER, RUNUP, type Ev, type Match } from '../sim/match';
 import { LEAD } from '../sim/shot';
 import { edge, PITCH } from '../sim/world';
 import { Fx } from './fx';
+import type { Face, Who } from '../face';
 import { ball as ballGeo, merge, paint, ring } from './geo';
 import { Actor, batMesh, CAST, damp, Limbs, type Anim } from './people';
 import { makeStage, ripple, std, SUN, type Stage } from './stage';
@@ -28,7 +29,7 @@ export class View {
   private batters: Actor[]; private crew: Actor[]; private bats: Mesh[]; private batPos = [V(), V()]; private batDir = [V(0, -1, 0), V(0, -1, 0)];
   private ball: Mesh; ballPos = V(); private ballSq = 0; private blob: Mesh;
   private marker = new Group(); private cue = new Group(); private cueRing: Mesh; private cueDot: Mesh; aim = { x: 0.1, z: -5, show: false };
-  private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' = 'menu';
+  private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' = 'menu';
   /** seconds of slow motion left, and how slow */
   private slow = 0; private slowK = 1; private stop = 0;
   time = 0; showCue = true; showBounce = true; private w = 0; private h = 0; private dpr = 1; private slowFrames = 0; private fastFrames = 0; private lite = false; calm = false;
@@ -93,6 +94,18 @@ export class View {
   private slowmo(k: number, s: number, stop = 0) { this.slowK = k; this.slow = s; this.stop = stop; }
   private kick(a: number) { if (!this.calm) this.shake = Math.max(this.shake, a); }
 
+  faces: Record<Who, Face | null> = { you: null, partner: null };
+  /** Your side wears the selfies: both batters while you bat, the bowler while you bowl. */
+  private wear(m: Match | null) {
+    const bat = !m || m.userBats; this.batters[0].setFace(bat ? this.faces.you : null); this.batters[1].setFace(bat ? this.faces.partner : null); this.crew[BOWLER].setFace(bat ? null : this.faces.you);
+  }
+  /** The hero of the moment, for a close-up once the ball is dead: your striker, or you as the bowler. */
+  private hero(m: Match): Actor | null {
+    if (m.phase !== 'dead') return null; const x = m.log[m.log.length - 1];
+    if (m.userBats) return (x === '6' && m.pt > 2.0) || (x === 'W' && m.pt > 1.5) ? this.batters[m.striker] : null;
+    return x === 'W' && m.pt > 1.5 ? this.crew[BOWLER] : null;
+  }
+
   begin(m: Match) { this.fx.tidy(); this.fx.clearTrail(); this.view = 'menu'; void m; }
 
   on(e: Ev, m: Match) {
@@ -128,7 +141,7 @@ export class View {
 
   update(dt: number, m: Match | null, simDt: number) {
     this.time += dt; const t = this.time, sd = Math.min(simDt, 0.05);
-    if (m) this.people(m, sd, t); else this.idle(sd, t);
+    this.wear(m); if (m) this.people(m, sd, t); else this.idle(sd, t);
     this.stage.update(sd, t);
     const live = !!m && (m.phase === 'flight' || m.phase === 'live' || m.phase === 'dead') && m.holder < 0;
     // ball
@@ -167,6 +180,7 @@ export class View {
       if (f.act === 'chase') { an = 'run'; face = Math.atan2(f.tx - f.x, f.tz - f.z); if (Math.hypot(f.tx - f.x, f.tz - f.z) < f.reach * 0.6) { an = 'ready'; face = Math.atan2(bp.x - f.x, bp.z - f.z); if (bp.y > 1.4) an = 'catch'; if (an === 'catch' && a.t > 0.6) a.t = 0.3; } }
       else if (f.act === 'pick' || f.act === 'throw' || f.act === 'catch' || f.act === 'fall') { an = f.act; const k = m.fielders[KEEPER]; if (f.act === 'throw') face = Math.atan2(k.x - f.x, k.z - f.z); else if (f.act !== 'catch') face = a.yaw; else face = Math.atan2(-f.x, -f.z); if (f.act === 'throw' && f.actT > 0.6) an = 'idle'; }
       else if (out) an = m.pt > 0.25 + (i % 3) * 0.1 ? 'dance' : an; else if (big && m.pt > 0.3) an = 'sad';
+      if (m && this.hero(m) === a) { a.look.copy(this.cam.position); face = 0; }
       a.play(an); a.yaw += Math.atan2(Math.sin(face - a.yaw), Math.cos(face - a.yaw)) * (1 - Math.exp(-14 * dt)); a.update(dt, t, L);
     });
     // batters: the striker plays, both run
@@ -176,7 +190,7 @@ export class View {
       if (run) { const z = lerp(end ? -PITCH + 0.6 : -0.9, end ? -0.9 : -PITCH + 0.6, k); a.pos.set(lane, 0, z); a.play('run'); a.yaw = end ? 0 : Math.PI; a.spin = damp(a.spin, 0, 12, dt); a.look.set(lane, 1, end ? 5 : -30); }
       else {
         const far = a.pos.distanceTo(home); if (far > 4) a.place(home.x, home.z, 0); a.pos.x = damp(a.pos.x, home.x, 12, dt); a.pos.z = damp(a.pos.z, home.z, 12, dt); a.look.copy(bp);
-        if (on) { a.play(out && m.pt > 0.5 ? 'sad' : big && m.pt > 0.7 ? 'dance' : 'bat'); a.yaw = Math.PI / 2 + 0.25; } else { a.play(big ? 'dance' : 'idle'); a.yaw = 0; a.spin = 0; }
+        if (on) { a.play(out && m.pt > 0.5 ? 'sad' : big && m.pt > 0.7 ? 'dance' : 'bat'); a.yaw = Math.PI / 2 + 0.25; if (this.hero(m) === a) { a.look.copy(this.cam.position); a.spin = 0; a.yaw = -0.6; /* into the sun */ } } else { a.play(big ? 'dance' : 'idle'); a.yaw = 0; a.spin = 0; }
       }
       this.batSwing(m, a, i, on && !run && a.anim === 'bat', dt); a.update(dt, t, L);
     });
@@ -242,8 +256,14 @@ export class View {
     else {
       if (m.phase === 'ready' || m.phase === 'runup') { const was = this.view; this.view = m.userBats ? 'bat' : 'bowl'; if (was !== this.view && was !== 'menu') this.snap = true; }
       if (this.view === 'bat') { p.set(0.42, 2.45, 4.5); l.set(0.12, 0.62, -8); k = 5; if (m.phase === 'flight') { l.x += Math.max(-0.4, Math.min(0.4, bp.x * 0.3)); } }
-      else if (this.view === 'bowl') { const b = m.fielders[BOWLER]; const go = m.phase === 'ready' ? 0 : Math.min(1, (b.z - b.hz) / 6.4); p.set(-0.75, lerp(3.5, 3.2, go), lerp(-27.4, -22.5, go)); l.set(0.05, lerp(-0.4, 0.3, go), -4); k = 6; fov = 50; }
-      else {
+      if (this.view === 'bowl') { const b = m.fielders[BOWLER]; const go = m.phase === 'ready' ? 0 : Math.min(1, (b.z - b.hz) / 6.4); p.set(-0.75, lerp(3.5, 3.2, go), lerp(-27.4, -22.5, go)); l.set(0.05, lerp(-0.4, 0.3, go), -4); k = 6; fov = 50; }
+      const hero = this.hero(m);
+      if (hero) { // cut to their face
+        if (this.view !== 'face') { this.view = 'face'; this.snap = true; }
+        const y = hero === this.crew[BOWLER] ? 0 : -0.6, d = 2.9 - Math.min(0.5, (m.pt - 1.5) * 0.25);
+        p.set(hero.pos.x + Math.sin(y - 0.25) * d, 1.45, hero.pos.z + Math.cos(y - 0.25) * d); l.set(hero.pos.x, 1.5, hero.pos.z); k = 12; fov = 48;
+      }
+      else if (this.view !== 'bat' && this.view !== 'bowl') {
         const away = Math.hypot(bp.x, bp.z), over = m.phase === 'dead' && edge(bp.x, bp.z).d > 0;
         if (this.view === 'follow') p.set(bp.x * 0.42 + 0.3, 4 + Math.min(5, away * 0.12) + bp.y * 0.08, Math.max(-24, bp.z * 0.5) + 6.5); else p.set(bp.x * 0.35 - 1, 6, -10.5);
         const e = edge(p.x, p.z); if (e.d > -1.5) { p.x -= e.nx * (e.d + 1.5); p.z -= e.nz * (e.d + 1.5); }

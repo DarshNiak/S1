@@ -56,4 +56,10 @@ button:focus-visible{outline:4px solid var(--blue);outline-offset:2px}
 .bill{background:#fff;border-radius:16px;padding:10px 16px;font-size:17px;text-align:left;transform:rotate(-1.2deg);box-shadow:0 3px 10px #3b1f3f22}.bill div{display:flex;justify-content:space-between;gap:12px}.bill div:last-child{border-top:3px dashed #d9b98f;margin-top:5px;padding-top:5px;font-weight:800;color:#c22b4d}
 .hand{position:absolute;left:50%;bottom:27%;width:62px;height:62px;margin-left:-31px;font-size:54px;line-height:1;text-align:center;filter:drop-shadow(0 4px 6px #0006);animation:swipe 1.6s infinite ease-in-out}
 @keyframes swipe{0%{transform:translateY(60px) scale(1.25);opacity:0}25%{transform:translateY(40px);opacity:1}70%{transform:translateY(-110px);opacity:1}100%{transform:translateY(-140px);opacity:0}}
+.faceb{background:var(--sun);color:var(--ink)!important;font-size:20px!important;padding:8px;box-shadow:0 5px 0 #c99a10}
+.face{gap:9px}.face h2{font-size:30px}.face .note{font-size:16px;line-height:1.2;min-height:38px}.face .big{font-size:23px!important;padding:9px}.face .two .big{font-size:17px!important}
+.frame{position:relative;width:min(100%,36cqh);aspect-ratio:1;margin:0 auto;border-radius:22px;overflow:hidden;background:#8a6a7a}
+.frame video,.frame canvas{object-fit:cover;pointer-events:auto;cursor:grab}.frame video{position:absolute;inset:0;width:100%;height:100%}.frame video.flip{transform:scaleX(-1)}.frame svg{position:absolute;inset:0;pointer-events:none}
+.zoom{display:flex;align-items:center;gap:12px;font-size:17px}.zoom input{flex:1;height:34px;accent-color:var(--pink);pointer-events:auto;touch-action:none}
+.plain{background:none;min-height:40px;font-size:16px!important;color:#c22b4d!important;text-decoration:underline}
 @media (prefers-reduced-motion:reduce){#toss,.hand{animation-duration:3s}#shout b{animation:none}}
