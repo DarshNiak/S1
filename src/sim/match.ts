@@ -1,0 +1,427 @@
+// The match: whose turn, what the ball is doing, fielders, runs and wickets.
+// It takes two kinds of input (BowlInput, ShotInput), steps at a fixed rate and reports events for sound and picture.
+// No drawing and no real clock in here, so in multiplayer every phone can run the same match from the same inputs.
+import { cloneBall, DT, newBall, stepBall, v3, type Ball, type V3 } from './ball';
+import { AIM, makeDelivery, paceToSpeed, readDelivery, speedGun, type BowlInput, type Read } from './delivery';
+import { Rng } from './rng';
+import { LEAD, strike, type Contact, type ShotInput, type Timing } from './shot';
+import { BUILDINGS, CONTACT_Z, edge, PITCH, RELEASE, STUMP } from './world';
+
+export type Mode = 'match' | 'bat' | 'bowl';
+export type Level = 'chill' | 'normal' | 'pro';
+export type Phase = 'ready' | 'runup' | 'flight' | 'live' | 'dead' | 'break' | 'over';
+
+export const RUNUP = 1.35, OVERS = 2, WICKETS = 3, RUN_TIME = 2.5;
+export const LEVELS: Record<Level, { bat: Timing; speed: [number, number]; aiSd: number; catch: number }> = {
+  chill: { bat: { window: 0.2, perfect: 0.05 }, speed: [12, 15], aiSd: 0.085, catch: 0.6 },
+  normal: { bat: { window: 0.15, perfect: 0.034 }, speed: [14, 19], aiSd: 0.066, catch: 0.78 },
+  pro: { bat: { window: 0.11, perfect: 0.023 }, speed: [17, 23], aiSd: 0.05, catch: 0.88 },
+};
+const AI_BAT: Timing = { window: 0.15, perfect: 0.03 };
+
+export interface Fielder { x: number; z: number; hx: number; hz: number; speed: number; reach: number;
+  act: 'wait' | 'chase' | 'pick' | 'throw' | 'fall' | 'catch'; actT: number; tx: number; tz: number }
+export type Ev =
+  | { k: 'runup' } | { k: 'release'; gun: number; d: BowlInput }
+  | { k: 'bounce'; p: V3; speed: number } | { k: 'wall'; p: V3; speed: number } | { k: 'building'; p: V3; n: V3; i: number; speed: number }
+  | { k: 'swing'; block: boolean } | { k: 'timing'; err: number; window: number; perfect: number; reach: boolean }
+  | { k: 'hit'; c: Contact; p: V3; block: boolean } | { k: 'miss' }
+  | { k: 'four' } | { k: 'six'; dist: number } | { k: 'wide' } | { k: 'pickup'; f: number } | { k: 'drop'; f: number }
+  | { k: 'out'; how: 'bowled' | 'caught'; f: number } | { k: 'runs'; n: number } | { k: 'next' }
+  | { k: 'break' } | { k: 'end' };
+
+const FIELDS: [number, number][][] = [
+  [[13, -13], [-13, -11], [-7, -33], [16, 3]],
+  [[15, -9], [-15, -14], [8, -34], [-12, 7]],
+  [[11, -20], [-17, -5], [-6, -32], [13, 6]],
+  [[17, -16], [-11, -21], [3, -36], [-15, 3]],
+];
+/** index 0 is the keeper, 1 the bowler, 2.. the others */
+export const KEEPER = 0, BOWLER = 1;
+
+interface Plan { f: number; t: number; p: V3; air: boolean }
+
+export class Match {
+  phase: Phase = 'ready';
+  pt = 0;                   // time in this phase
+  innings = 0;
+  runs = [0, 0]; wkts = [0, 0]; balls = [0, 0];
+  log: string[] = [];       // this over, e.g. ['1', '4', 'W']
+  ball: Ball = newBall(v3(RELEASE.x, 1, RELEASE.z), v3());
+  fielders: Fielder[] = [];
+  delivery: BowlInput | null = null;
+  read: Read | null = null;
+  /** seconds since the ball left the hand */
+  ft = 0;
+  swing: { t0: number; tHit: number; input: ShotInput; hit: boolean; done: boolean; p: V3 } | null = null;
+  contact: Contact | null = null;
+  hitT = 0;
+  batterX = -0.55;
+  /** runs run this ball so far (whole) and how far into the next one (0..1) */
+  ran = 0; running = 0;
+  striker = 0;
+  holder = -1; holdT = 0;
+  thrown: { from: V3; to: V3; t: number; dur: number } | null = null;
+  bowled = false;
+  result = '';
+  events: Ev[] = [];
+  private rng: Rng;
+  private plan: Plan | null = null;
+  private aiShot: ShotInput | null = null;
+  private deadFor = 2;
+  private commit = 0;       // runs the batters have set off for
+  private last: BowlInput[] = [];
+
+  constructor(readonly mode: Mode, readonly level: Level, seed: number) {
+    this.rng = new Rng(seed);
+    this.setField();
+  }
+  get userBats() { return this.mode === 'bat' || (this.mode === 'match' && this.innings === 0); }
+  get target() { return this.innings === 1 ? this.runs[0] + 1 : 0; }
+  get lv() { return LEVELS[this.level]; }
+  private emit(e: Ev) { this.events.push(e); }
+
+  private setField() {
+    const spots: [number, number][] = [[0.35, 6.2], [RELEASE.x, -PITCH - 5.5], ...this.rng.pick(FIELDS)];
+    this.fielders = spots.map(([x, z], i) => {
+      const j = i > 1 ? this.rng.range(-1.5, 1.5) : 0;
+      return { x: x + j, z: z + j, hx: x + j, hz: z + j, speed: i === KEEPER ? 4.5 : this.rng.range(5, 6.2), reach: i === KEEPER ? 1.25 : 0.85, act: 'wait', actT: 0, tx: x, tz: z };
+    });
+  }
+
+  // ---------------------------------------------------------------- inputs
+  bowl(d: BowlInput): boolean {
+    if (this.phase !== 'ready') return false;
+    const c = (v: number, a: number, b: number) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : 0));
+    this.delivery = { type: d.type === 'spin' ? 'spin' : 'fast', x: c(d.x, -AIM.x - 0.4, AIM.x + 0.4), z: c(d.z, AIM.far, AIM.near), pace: c(d.pace, 0, 1), curl: c(d.curl, -1, 1) };
+    this.go('runup'); this.emit({ k: 'runup' });
+    return true;
+  }
+  shot(s: ShotInput): boolean {
+    if (this.phase !== 'flight' || this.swing || !this.read) return false;
+    const r = this.read, tm = this.userBats ? this.lv.bat : AI_BAT;
+    const window = s.kind === 'block' ? tm.window * 1.4 : tm.window;
+    const err = s.at + LEAD - r.t, reach = Math.abs(r.x + 0.05) < 1.35 && r.y < 2.1;
+    const tHit = Math.max(r.t, this.ft + 0.035);
+    const hit = reach && Math.abs(err) <= window && tHit < r.tStumps - 0.01;
+    this.swing = { t0: this.ft, tHit: hit ? tHit : Math.max(this.ft + 0.05, s.at + LEAD), input: s, hit, done: false,
+      p: v3(Math.max(-0.9, Math.min(1.1, r.x)), Math.max(0.2, Math.min(1.7, r.y)), CONTACT_Z) };
+    this.emit({ k: 'swing', block: s.kind === 'block' });
+    this.emit({ k: 'timing', err, window, perfect: tm.perfect, reach });
+    return true;
+  }
+
+  // ---------------------------------------------------------------- the clock
+  step() {
+    this.pt += DT;
+    for (const f of this.fielders) f.actT += DT;
+    switch (this.phase) {
+      case 'ready':
+        if (this.userBats && this.pt > 1.1) this.bowl(this.aiBowl());
+        break;
+      case 'runup': {
+        const f = this.fielders[BOWLER], k = Math.min(1, this.pt / RUNUP);
+        f.z = f.hz + (RELEASE.z - 0.5 - f.hz) * (0.25 * k + 0.75 * k * k);
+        if (this.pt >= RUNUP) this.release();
+        break;
+      }
+      case 'flight': this.flight(); break;
+      case 'live': this.live(); break;
+      case 'dead':
+        if (!this.thrown && this.holder < 0) this.free();
+        this.moveFielders(); this.throwing();
+        if (this.running > 0) this.runOn();
+        if (this.pt > this.deadFor) this.nextBall();
+        break;
+    }
+  }
+  private go(p: Phase) { this.phase = p; this.pt = 0; }
+
+  private release() {
+    const d = this.delivery!, lv = this.lv;
+    let speed = paceToSpeed(d);
+    if (this.userBats) speed = d.type === 'fast' ? lv.speed[0] + (lv.speed[1] - lv.speed[0]) * d.pace : lv.speed[0] * (0.82 + 0.12 * d.pace);
+    this.ball = makeDelivery(d, speed);
+    this.read = readDelivery(this.ball);
+    this.ft = 0; this.swing = null; this.contact = null; this.bowled = false;
+    this.aiShot = this.userBats ? null : this.aiBat();
+    this.last.push(d); if (this.last.length > 3) this.last.shift();
+    this.go('flight'); this.emit({ k: 'release', gun: speedGun(speed), d });
+  }
+
+  private flight() {
+    const b = this.ball, r = this.read!, z0 = b.p.z;
+    this.ft += DT;
+    if (this.aiShot && this.ft >= this.aiShot.at + 0.1) { const s = this.aiShot; this.aiShot = null; this.shot(s); }
+    // the batter shuffles across to the ball on their own: the player only has to think about the shot
+    if (this.ft > r.t * 0.35) {
+      const want = Math.max(-1.35, Math.min(0.5, r.x - 0.62));
+      this.batterX += Math.max(-3.2 * DT, Math.min(3.2 * DT, want - this.batterX));
+    }
+    const sw = this.swing;
+    if (sw && !sw.done && this.ft >= sw.tHit) {
+      sw.done = true;
+      if (sw.hit) return this.strikeBall(sw.input);
+      this.emit({ k: 'miss' });
+    }
+    this.touch(stepBall(b));
+    if (z0 < 0 && b.p.z >= 0) {
+      if (Math.abs(b.p.x) < STUMP.half + 0.06 && b.p.y < STUMP.h + 0.04) {
+        this.bowled = true;
+        b.v.z *= 0.45; b.v.x += this.rng.range(-1.5, 1.5); b.v.y = Math.abs(b.v.y) * 0.5 + 1; b.swing = 0;
+        return this.out('bowled', BOWLER);
+      }
+      if (Math.abs(b.p.x) > 1.0 && !this.contact) {
+        this.score(1, 'wd', false); this.emit({ k: 'wide' });
+        return this.dead(1.6);
+      }
+      this.hitT = 0; this.go('live'); this.makePlan();
+    }
+  }
+
+  private strikeBall(s: ShotInput) {
+    const b = this.ball, r = this.read!, tm = this.userBats ? this.lv.bat : AI_BAT;
+    const window = s.kind === 'block' ? tm.window * 1.4 : tm.window;
+    const c = strike(s, s.at + LEAD - r.t, { window, perfect: tm.perfect }, r, this.rng);
+    this.contact = c;
+    b.p.y = Math.max(b.p.y, 0.12);
+    this.ball = newBall(b.p, c.v, c.w);
+    this.emit({ k: 'hit', c, p: { ...b.p }, block: s.kind === 'block' });
+    this.hitT = 0; this.ran = 0; this.running = 0; this.commit = 0;
+    this.go('live'); this.makePlan();
+  }
+
+  // ---------------------------------------------------------------- ball in play
+  private touch(t: ReturnType<typeof stepBall>) {
+    if (!t) return;
+    const p = { ...this.ball.p };
+    if (t.k === 'bounce') this.emit({ k: 'bounce', p, speed: t.speed });
+    else if (t.k === 'wall') this.emit({ k: 'wall', p, speed: t.speed });
+    else if (t.k === 'building') this.emit({ k: 'building', p, n: t.n, i: t.i, speed: t.speed });
+  }
+  private free() { this.touch(stepBall(this.ball)); }
+
+  private live() {
+    this.hitT += DT;
+    if (this.holder < 0) {
+      const t = stepBall(this.ball);
+      this.touch(t);
+      if (t?.k === 'wall' || t?.k === 'over') {
+        this.plan = null;
+        this.running = 0; this.ran = 0;
+        for (const f of this.fielders) if (f.act === 'chase') f.act = 'wait';
+        if (t.k === 'over' && this.ball.bounces === 0 && this.contact) {
+          this.score(6, '6'); this.emit({ k: 'six', dist: Math.round(this.landing()) });
+          return this.dead(3.4);
+        }
+        this.score(4, '4', true); this.emit({ k: 'four' });
+        return this.dead(2.4);
+      }
+    }
+    this.moveFielders(); this.throwing();
+    const p = this.plan;
+    if (p && this.holder < 0 && this.hitT >= p.t) this.field(p);
+    // running between the wickets: go again only when there is time, so nobody is ever run out
+    if (this.contact) {
+      if (this.running === 0 && this.canRun(this.ran + 1)) { this.commit = this.ran + 1; this.running = 1e-6; }
+      this.runOn();
+    }
+    if ((this.holder >= 0 && !this.thrown && this.holdT > 0.45) || this.hitT > 14) {
+      if (this.running === 0 || this.hitT > 14) this.settle();
+    }
+  }
+  private runOn() {
+    if (this.running <= 0) return;
+    this.running += DT / RUN_TIME;
+    if (this.running >= 1) { this.running = 0; this.ran++; this.striker ^= 1; }
+  }
+  private canRun(n: number) {
+    if (this.holder >= 0 || n > 3) return false;
+    const p = this.plan, back = p ? p.t + 0.75 + Math.hypot(p.p.x, p.p.z + PITCH / 2) / 24 : 9;
+    return this.hitT + RUN_TIME <= back + 0.15 && this.hitT > 0.25;
+  }
+  private settle() {
+    if (this.contact) { this.score(this.ran, this.ran ? String(this.ran) : '•'); this.emit({ k: 'runs', n: this.ran }); }
+    else { this.score(0, '•'); this.emit({ k: 'runs', n: 0 }); }
+    this.dead(1.3);
+  }
+
+  /** Which fielder gets there first? Play the ball forward and see who can meet it. */
+  private makePlan(slow = -1) {
+    const b = cloneBall(this.ball);
+    this.plan = null;
+    const fs = this.fielders;
+    for (let t = 0; t < 9; t += DT) {
+      const e = stepBall(b);
+      if (e?.k === 'wall' || e?.k === 'over') break;
+      if (b.p.y > 2.35) continue;
+      for (let i = 0; i < fs.length; i++) {
+        const f = fs[i], wait = i === slow ? 1.1 : i === KEEPER ? 0.05 : i === BOWLER ? 0.55 : 0.3;
+        // nobody plucks a fresh thunderbolt out of the air at point blank
+        if (i !== KEEPER && t < 0.35) continue;
+        const d = Math.hypot(b.p.x - f.x, b.p.z - f.z) - f.reach;
+        if (d <= f.speed * Math.max(0, t - wait)) {
+          this.plan = { f: i, t: this.hitT + t, p: { ...b.p }, air: b.bounces === 0 };
+          break;
+        }
+      }
+      if (this.plan) break;
+    }
+    const p = this.plan as Plan | null;
+    fs.forEach((f, i) => {
+      if (f.act === 'fall' && i === slow) return;
+      if (p && i === p.f) { f.act = 'chase'; f.tx = p.p.x; f.tz = p.p.z; }
+      else if (!p && i !== KEEPER && this.contact) {
+        // nobody can stop it: the nearest one still chases, with hope in their heart
+        const d = Math.hypot(b.p.x - f.x, b.p.z - f.z);
+        if (fs.every((g, j) => j === KEEPER || Math.hypot(b.p.x - g.x, b.p.z - g.z) >= d - 1e-6)) { f.act = 'chase'; f.tx = b.p.x; f.tz = b.p.z; }
+      }
+    });
+  }
+  private moveFielders() {
+    this.fielders.forEach((f, i) => {
+      if (f.act === 'fall' && f.actT > 1) { f.act = 'wait'; if (this.plan?.f === i) f.act = 'chase'; }
+      if (f.act !== 'chase') return;
+      const wait = i === KEEPER ? 0.05 : i === BOWLER ? 0.55 : 0.3;
+      if (this.phase === 'live' && this.hitT < wait) return;
+      const dx = f.tx - f.x, dz = f.tz - f.z, d = Math.hypot(dx, dz), stop = this.plan ? f.reach * 0.45 : 1.2;
+      if (d > stop) { const s = Math.min(f.speed * 1.08 * DT, d - stop); f.x += (dx / d) * s; f.z += (dz / d) * s; }
+      const e = edge(f.x, f.z); // stay on the roof, please
+      if (e.d > -0.5) { f.x -= e.nx * (e.d + 0.5); f.z -= e.nz * (e.d + 0.5); }
+    });
+  }
+  private field(p: Plan) {
+    const f = this.fielders[p.f], b = this.ball;
+    this.plan = null; f.actT = 0;
+    const sp = Math.hypot(b.v.x, b.v.y, b.v.z);
+    if (p.air && this.contact) {
+      const ease = this.lv.catch - Math.max(0, sp - 16) * 0.025 + (p.t > 2 ? 0.08 : 0) - (this.contact.edge ? 0.2 : 0);
+      if (this.rng.chance(this.userBats ? ease : 0.8)) {
+        f.act = 'catch'; this.holder = p.f; this.holdT = 0;
+        return this.out('caught', p.f);
+      }
+      f.act = 'fall'; this.emit({ k: 'drop', f: p.f });
+      b.v = v3(b.v.x * 0.15 + this.rng.range(-2, 2), 3 + this.rng.next() * 2, b.v.z * 0.15 + this.rng.range(-2, 2));
+      b.bounces = 1; b.rolling = false;
+      return this.makePlan(p.f);
+    }
+    if (this.contact && p.f !== KEEPER && sp > 9 && this.rng.chance(0.09)) {
+      // through the legs!
+      f.act = 'fall'; this.emit({ k: 'drop', f: p.f });
+      b.v.x *= 0.6; b.v.z *= 0.6;
+      return this.makePlan(p.f);
+    }
+    f.act = 'pick'; this.holder = p.f; this.holdT = 0; b.v = v3();
+    this.emit({ k: 'pickup', f: p.f });
+  }
+  private throwing() {
+    const b = this.ball;
+    if (this.thrown) {
+      const th = this.thrown;
+      th.t += DT;
+      const k = Math.min(1, th.t / th.dur);
+      b.p = v3(th.from.x + (th.to.x - th.from.x) * k, th.from.y + (th.to.y - th.from.y) * k + Math.sin(k * Math.PI) * th.dur * 1.6, th.from.z + (th.to.z - th.from.z) * k);
+      if (k >= 1) { this.thrown = null; this.holdT = 1; }
+      return;
+    }
+    if (this.holder < 0) return;
+    const f = this.fielders[this.holder], was = this.holdT;
+    this.holdT += DT;
+    b.p = v3(f.x, f.act === 'catch' ? 1.7 : 1.0, f.z); b.v = v3();
+    if (was <= 0.35 && this.holdT > 0.35 && f.act === 'pick') {
+      const to = this.fielders[KEEPER], d = Math.hypot(to.x - f.x, to.z - f.z);
+      if (this.holder === KEEPER) return;
+      f.act = 'throw'; f.actT = 0; to.act = 'wait';
+      this.thrown = { from: v3(f.x, 1.7, f.z), to: v3(to.x, 1.0, to.z), t: 0, dur: 0.25 + d / 24 };
+      this.holder = KEEPER; this.holdT = 0;
+    }
+  }
+  /** How far a six would carry on open ground. */
+  private landing() {
+    const b = cloneBall(this.ball);
+    while (b.p.y > 0 && b.t < 9) {
+      const s = Math.hypot(b.v.x, b.v.y, b.v.z);
+      b.v.x -= 0.0095 * s * b.v.x * DT; b.v.z -= 0.0095 * s * b.v.z * DT; b.v.y -= (9.81 + 0.0095 * s * b.v.y) * DT;
+      b.p.x += b.v.x * DT; b.p.y += b.v.y * DT; b.p.z += b.v.z * DT; b.t += DT;
+    }
+    return Math.hypot(b.p.x, b.p.z);
+  }
+
+  // ---------------------------------------------------------------- score
+  private score(n: number, mark: string, legal = true) {
+    this.runs[this.innings] += n;
+    if (legal) this.balls[this.innings]++;
+    this.log.push(mark);
+  }
+  private out(how: 'bowled' | 'caught', f: number) {
+    this.wkts[this.innings]++; this.balls[this.innings]++;
+    this.running = 0; this.ran = 0;
+    this.log.push('W'); this.emit({ k: 'out', how, f });
+    this.dead(2.9);
+  }
+  private dead(wait: number) { this.deadFor = wait; this.go('dead'); }
+
+  private nextBall() {
+    const i = this.innings, done = this.mode === 'match' && (this.wkts[i] >= WICKETS || this.balls[i] >= OVERS * 6 || (i === 1 && this.runs[1] >= this.target));
+    if (done && i === 1) {
+      const [a, b] = this.runs;
+      this.result = a > b ? 'win' : a === b ? 'tie' : 'lose';
+      this.go('over'); this.emit({ k: 'end' });
+      return;
+    }
+    const legal = this.balls[i], newOver = legal > 0 && legal % 6 === 0 && this.log.filter(m => m !== 'wd').length >= 6;
+    if (newOver || done) { this.log = []; this.setField(); }
+    if (done) {
+      this.go('break'); this.emit({ k: 'break' });
+      return;
+    }
+    this.reset();
+  }
+  /** Start the second innings (after the break screen). */
+  resume() {
+    if (this.phase !== 'break') return;
+    this.innings = 1; this.striker = 0; this.last = [];
+    this.setField(); this.reset();
+  }
+  private reset() {
+    for (const f of this.fielders) { f.x = f.hx; f.z = f.hz; f.act = 'wait'; f.actT = 0; }
+    this.ball = newBall(v3(RELEASE.x, 1, RELEASE.z), v3());
+    this.swing = null; this.contact = null; this.delivery = null; this.read = null; this.plan = null;
+    this.holder = -1; this.thrown = null; this.bowled = false; this.ran = 0; this.running = 0; this.batterX = -0.55; this.ft = 0;
+    this.go('ready'); this.emit({ k: 'next' });
+  }
+
+  // ---------------------------------------------------------------- computer players
+  private aiBowl(): BowlInput {
+    const r = this.rng, hard = this.level === 'pro' ? 1 : this.level === 'normal' ? 0.6 : 0.25;
+    const spin = r.chance(0.35), kind = r.next();
+    // mostly good length, sometimes a toe-crusher or a short one
+    const z = kind < 0.14 ? r.range(-2.6, -1.9) : kind < 0.36 ? r.range(-4.6, -3.2) : kind < 0.82 ? r.range(-6.4, -4.2) : r.range(-9.5, -8);
+    const curl = r.range(-1, 1) * (0.35 + 0.65 * hard);
+    // aim so that it finishes near the stumps, not where it bounces
+    const x = r.gauss() * 0.24 + 0.05 - curl * (spin ? 0.4 : 0.22);
+    return { type: spin ? 'spin' : 'fast', x: Math.max(-0.8, Math.min(0.9, x)), z, pace: r.chance(0.15) ? 0 : r.next(), curl };
+  }
+  /** The computer batter: good at reading the same ball twice, bad at surprises. */
+  private aiBat(): ShotInput {
+    const r = this.rng, rd = this.read!, d = this.delivery!, prev = this.last[this.last.length - 1];
+    let sd = this.lv.aiSd;
+    sd *= 1 + 0.45 * Math.abs(d.curl) + (d.type === 'fast' ? 0.45 * Math.max(0, d.pace - 0.5) : 0);
+    if (rd.bounceZ > -3 && rd.bounceZ < -1.65) sd *= 1.35;        // yorker
+    else if (rd.bounceZ < -4.8 && rd.bounceZ > -7.2) sd *= 1.15;  // good length
+    if (prev) {
+      const change = Math.min(1, Math.abs(d.pace - prev.pace) * 0.8 + Math.abs(d.z - prev.z) / 8 + Math.abs(d.curl - prev.curl) * 0.35 + (d.type !== prev.type ? 0.4 : 0));
+      sd *= 0.7 + 0.65 * change;
+    }
+    const need = this.innings === 1 ? (this.target - this.runs[1]) / Math.max(1, OVERS * 6 - this.balls[1]) : 1.2;
+    const at = rd.t - LEAD + r.gauss() * sd;
+    if (Math.abs(rd.x) > 1.05) return { kind: 'swing', angle: 0, power: 0, at: 99 }; // leaves the wide one
+    const dead = rd.bounceZ > -3 && rd.bounceZ < -1.65 && r.chance(0.45);
+    if (dead) return { kind: 'block', angle: 0, power: 0, at };
+    const side = Math.max(-1, Math.min(1, rd.x / 0.5));
+    const angle = side * 0.8 + r.gauss() * 0.55;
+    const big = r.chance(Math.min(0.75, 0.18 + 0.22 * need));
+    return { kind: 'swing', angle, power: big ? r.range(0.7, 1) : r.range(0.2, 0.52), at: Math.max(0.12, at) };
+  }
+}
+export { BUILDINGS };
