@@ -28,12 +28,12 @@ export class View {
   renderer: WebGLRenderer; scene = new Scene(); cam = new PerspectiveCamera(56, 9 / 16, 0.1, 500);
   stage: Stage; fx: Fx;
   private composer: EffectComposer; private bloom: UnrealBloomPass; private limbs: Limbs;
-  private batters: Actor[]; private crew: Actor[]; private bats: Mesh[]; private batPos = [V(), V()]; private batDir = [V(0, -1, 0), V(0, -1, 0)];
+  private batters: Actor[]; private crew: Actor[]; /** the same people in their usual order: a friend's face stays with its body, also when the two swap places for a catch */ private cast: Actor[]; private bats: Mesh[]; private batPos = [V(), V()]; private batDir = [V(0, -1, 0), V(0, -1, 0)];
   /** in a match between friends: the third batter, watching from the side */
   private bench: Actor;
   private ball: Mesh; ballPos = V(); private ballSq = 0; private blob: Mesh;
   private marker = new Group(); private cue = new Group(); private cueRing: Mesh; private cueDot: Mesh; aim = { x: 0.1, z: -5, show: false };
-  private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' = 'menu';
+  private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' | 'catch' = 'menu';
   /** seconds of slow motion left, and how slow */
   private slow = 0; private slowK = 1; private stop = 0;
   time = 0; showCue = true; showBounce = true; private w = 0; private h = 0; private dpr = 1; private slowFrames = 0; private fastFrames = 0; private lite = false; calm = false;
@@ -43,7 +43,7 @@ export class View {
     r.shadowMap.enabled = true; r.shadowMap.type = PCFShadowMap; r.toneMapping = ACESFilmicToneMapping; r.toneMappingExposure = 0.92;
     const s = this.scene; this.stage = makeStage(s, r); this.fx = new Fx(s, this.stage); this.limbs = new Limbs(s);
     this.batters = [new Actor(s, CAST.bunty), new Actor(s, CAST.pinky)];
-    this.crew = ['aunty', 'uncle', 'dadaji', 'chintu', 'boss', 'didi'].map(k => new Actor(s, CAST[k]));
+    this.crew = ['aunty', 'uncle', 'dadaji', 'chintu', 'boss', 'didi'].map(k => new Actor(s, CAST[k])); this.cast = [...this.crew];
     this.bench = new Actor(s, CAST.bunty); this.bench.root.visible = false;
     this.bats = [batMesh(), batMesh()]; s.add(...this.bats);
     // a tennis ball with electrical tape round it
@@ -113,27 +113,27 @@ export class View {
       const put = (a: Actor, id: string | undefined) => { if (id) this.who.set(id, a); return a.setFace(F(id)); };
       this.bench.root.visible = m.waiting.length > 1; if (m.waiting[1]) this.who.set(m.waiting[1], this.bench);
       // building a head takes a moment, so one per frame
-      void (put(this.batters[0], m.batter) || put(this.crew[BOWLER], m.bowler) || put(this.batters[1], m.waiting[0]) || put(this.crew[2], m.others[0]) || put(this.crew[3], m.others[1]) || (m.waiting[1] && this.bench.setFace(F(m.waiting[1]))) || this.crew[KEEPER].setFace(null) || this.crew[4].setFace(null) || this.crew[5].setFace(null));
+      void (put(this.batters[0], m.batter) || put(this.cast[BOWLER], m.bowler) || put(this.batters[1], m.waiting[0]) || put(this.cast[2], m.others[0]) || put(this.cast[3], m.others[1]) || (m.waiting[1] && this.bench.setFace(F(m.waiting[1]))) || this.cast[KEEPER].setFace(null) || this.cast[4].setFace(null) || this.cast[5].setFace(null));
       return;
     }
     this.bench.root.visible = false;
-    if (!m && this.gang && !this.trying) { const all = [...this.batters, ...this.crew]; this.who.clear(); let did = false; SPOTS.forEach((n, i) => { const id = this.gang![i]; if (id) this.who.set(id, all[n]); if (!did) did = all[n].setFace((id && this.friends.get(id)) || null); }); return; }
-    for (const a of this.crew) if (a !== this.crew[BOWLER]) a.setFace(null);
-    const bat = !m || m.userBats; this.batters[0].setFace(this.trying ?? (bat ? this.faces.you : null), !this.trying); this.batters[1].setFace(bat ? this.faces.partner : null); this.crew[BOWLER].setFace(bat ? null : this.faces.you);
+    if (!m && this.gang && !this.trying) { const all = [...this.batters, ...this.cast]; this.who.clear(); let did = false; SPOTS.forEach((n, i) => { const id = this.gang![i]; if (id) this.who.set(id, all[n]); if (!did) did = all[n].setFace((id && this.friends.get(id)) || null); }); return; }
+    for (const a of this.cast) if (a !== this.cast[BOWLER]) a.setFace(null);
+    const bat = !m || m.userBats; this.batters[0].setFace(this.trying ?? (bat ? this.faces.you : null), !this.trying); this.batters[1].setFace(bat ? this.faces.partner : null); this.cast[BOWLER].setFace(bat ? null : this.faces.you);
   }
   /** The hero of the moment, for a close-up once the ball is dead: your striker, or you as the bowler. */
   private hero(m: Match): Actor | null {
     if (m.phase !== 'dead') return null; const x = m.log[m.log.length - 1];
     if (m.userBats) return (x === '6' && m.pt > 2.0) || (x === 'W' && m.pt > 1.5) ? this.batters[m.striker] : null;
-    return x === 'W' && m.pt > 1.5 ? this.crew[BOWLER] : null;
+    return x === 'W' && m.pt > 1.5 ? this.crew[m.grab?.caught ? m.grab.f : BOWLER] : null;
   }
 
-  begin(m: Match) { this.fx.tidy(); this.fx.clearTrail(); this.view = 'menu'; void m; }
+  begin(m: Match) { this.crew = [...this.cast]; this.fx.tidy(); this.fx.clearTrail(); this.view = 'menu'; void m; }
 
   on(e: Ev, m: Match) {
     const fx = this.fx, st = this.stage;
     switch (e.k) {
-      case 'next': fx.tidy(); fx.clearTrail(); fx.color('#ffffff'); st.settle(); break;
+      case 'next': this.crew = [...this.cast]; fx.tidy(); fx.clearTrail(); fx.color('#ffffff'); st.settle(); break;
       case 'release': fx.color(e.d.type === 'spin' ? '#7df9ff' : '#ffffff'); break;
       case 'bounce': fx.puff(e.p, 7, 0.07 + e.speed * 0.012, '#fff0d8'); ripple(e.p.x, e.p.z, Math.min(0.16, e.speed * 0.014)); this.ballSq = Math.min(1, e.speed / 9); if (m.phase === 'flight') fx.shock({ ...e.p, y: 0.05 }, 0.7, true, '#ffffff', 0.35); break;
       case 'hit': {
@@ -150,12 +150,16 @@ export class View {
         this.view = back ? 'back' : 'follow';
         break;
       }
+      case 'skyer': { // whoever has to catch it runs under it in person
+        const o = m.others.indexOf(e.who), c = o < 0 ? BOWLER : 2 + o; if (c !== e.f) { const a = this.crew[c]; this.crew[c] = this.crew[e.f]; this.crew[e.f] = a; const f = m.fielders[e.f], g = m.fielders[c]; a.place(f.x, f.z, 0); this.crew[c].place(g.x, g.z, 0); }
+        break;
+      }
       case 'wall': fx.puff(e.p, 9, 0.16, '#ffffff', 2); fx.shock(e.p, 1.6, false); ripple(e.p.x, e.p.z, 0.3); this.kick(0.12); break;
       case 'four': st.cheer(0.7); fx.confetti({ ...m.ball.p, y: 1 }, 50, 4); break;
       case 'six': st.cheer(1.2); for (const s of [-1, 1]) fx.confetti({ x: s * 3 + m.ball.p.x * 0.8, y: 1, z: m.ball.p.z * 0.85 }, 45, 6); break;
       case 'building': fx.puff(e.p, 8, 0.35, '#fff0e0', 3); if (e.speed > 5) { const w = st.smash(e.i, e.p, e.n); if (w) { fx.glass(w, e.n); this.slowmo(0.3, 0.7); this.kick(0.25); this.onSmash?.(w); } } break;
       case 'pickup': fx.puff({ ...m.ball.p, y: 0.05 }, 4, 0.12); break;
-      case 'drop': fx.puff({ ...m.ball.p, y: 0.05 }, 9, 0.22); this.crew[e.f].squash = 1; break;
+      case 'drop': if (this.view === 'catch') { this.view = 'follow'; this.snap = true; } fx.puff({ ...m.ball.p, y: 0.05 }, 9, 0.22); this.crew[e.f].squash = 1; break;
       case 'out': st.cheer(0.9); this.kick(0.28); if (e.how === 'bowled') { this.slowmo(0.25, 1.0, 0.07); fx.timber(0, m.ball.v); fx.shock({ x: 0, y: 0.5, z: 0 }, 2.4, false, '#ffd23f'); ripple(0, 0, 0.3); } else { this.slowmo(0.4, 0.5); fx.confetti({ ...m.ball.p, y: 1.8 }, 40, 3.5); } break;
     }
   }
@@ -187,7 +191,7 @@ export class View {
 
   // ---------------------------------------------------------------- people
   private idle(dt: number, t: number) {
-    const all = [...this.batters, ...this.crew]; this.limbs.begin();
+    const all = [...this.batters, ...this.cast]; this.limbs.begin();
     all.forEach((a, i) => { const an = (i / all.length) * 6.283; a.pos.set(Math.sin(an) * 2.7, 0, -8 + Math.cos(an) * 2.7); a.yaw = an; a.spin = 0; a.play('dance'); a.look.copy(this.cam.position);
       if (this.trying) { if (i) a.pos.z -= 5; else { a.pos.set(0, 0, -5); a.play(t % 5 < 3.4 ? 'idle' : 'dance'); a.yaw = Math.sin(t * 0.9) * 0.95; a.look.set(Math.sin(a.yaw) * 9, 1.25, -5 + Math.cos(a.yaw) * 9); } }
       a.update(dt, t, this.limbs); });
@@ -263,6 +267,13 @@ export class View {
   private cues(m: Match | null, t: number) {
     this.marker.visible = this.cue.visible = false; if (!m) return;
     if (m.phase === 'ready' && !m.userBats && m.mine) { this.marker.visible = true; this.marker.position.set(this.aim.x, 0.06, this.aim.z); this.marker.scale.setScalar(1.35 + Math.sin(t * 6) * 0.1); }
+    const G = m.grab;
+    if (G && m.catching) { // the same ring as for batting, over the hands
+      const f = m.fielders[G.f], left = G.t - m.hitT; if (this.view !== 'catch') return;
+      this.cue.visible = true; this.cue.position.set(f.x, 2.05, f.z).lerp(this.cam.position, 0.12); this.cue.quaternion.copy(this.cam.quaternion); const good = Math.abs(left) < G.window * 0.6; this.cueRing.scale.setScalar(Math.min(1, 0.235 + Math.max(0, left) * 1.15));
+      for (const o of [this.cueRing, this.cueDot]) { const mm = o.material as MeshBasicMaterial; mm.color.set(good ? '#4dff88' : '#ffffff'); mm.opacity = 0.95; }
+      return;
+    }
     if (m.phase !== 'flight' || !m.read) return;
     const r = m.read;
     if (m.ball.bounces === 0 && (this.showBounce || !m.userBats)) { this.marker.visible = true; this.marker.position.set(r.bounceX, 0.06, r.bounceZ); this.marker.scale.setScalar(0.75); }
@@ -282,11 +293,16 @@ export class View {
       if (m.phase === 'ready' || m.phase === 'runup') { const was = this.view; this.view = m.userBats ? 'bat' : 'bowl'; if (was !== this.view && was !== 'menu') this.snap = true; }
       if (this.view === 'bat') { p.set(0.42, 2.45, 4.5); l.set(0.12, 0.62, -8); k = 5; if (m.phase === 'flight') { l.x += Math.max(-0.4, Math.min(0.4, bp.x * 0.3)); } }
       if (this.view === 'bowl') { const b = m.fielders[BOWLER]; const go = m.phase === 'ready' ? 0 : Math.min(1, (b.z - b.hz) / 6.4); p.set(-0.75, lerp(3.5, 3.2, go), lerp(-27.4, -22.5, go)); l.set(0.05, lerp(-0.4, 0.3, go), -4); k = 6; fov = 50; }
+      const G = m.grab; // a high ball: cut to the one waiting under it
+      if (G && G.caught === undefined && m.phase === 'live' && this.view !== 'catch' && G.t - m.hitT < 1.05) { this.view = 'catch'; this.snap = true; }
       const hero = this.hero(m);
       if (hero) { // cut to their face
         if (this.view !== 'face') { this.view = 'face'; this.snap = true; }
-        const y = hero === this.crew[BOWLER] ? 0 : -0.6, d = 2.9 - Math.min(0.5, (m.pt - 1.5) * 0.25);
+        const y = this.batters.includes(hero) ? -0.6 : 0, d = 2.9 - Math.min(0.5, (m.pt - 1.5) * 0.25);
         p.set(hero.pos.x + Math.sin(y - 0.25) * d, 1.45, hero.pos.z + Math.cos(y - 0.25) * d); l.set(hero.pos.x, 1.5, hero.pos.z); k = 12; fov = 48;
+      }
+      else if (this.view === 'catch' && G) {
+        const f = m.fielders[G.f], n = Math.hypot(f.x, f.z + 8) || 1; p.set(f.x - (f.x / n) * 5.4, 1.75, f.z - ((f.z + 8) / n) * 5.4); l.set(f.x, 1.95, f.z); k = 8; fov = 52;
       }
       else if (this.view !== 'bat' && this.view !== 'bowl') {
         const away = Math.hypot(bp.x, bp.z), over = m.phase === 'dead' && edge(bp.x, bp.z).d > 0;

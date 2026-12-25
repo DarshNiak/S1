@@ -40,6 +40,7 @@ export class Room {
   /** names left out of the hash check in tests */
   private peer = new Map<string, PeerId>(); private who = new Map<PeerId, string>(); private seen = new Map<string, number>(); private links = new Map<string, string[]>();
   private clocks = new Map<string, Clock>(); private ops: Op[] = []; private done = 0; private bowls = new Map<number, BowlInput>(); private pend: { b: number; d: BowlInput } | null = null; private start: Save | null = null; private snap: Save | null = null;
+  private grabs = new Map<string, number | null | 'ai'>(); private saidGrab = -1;
   private faces = new Map<string, { hash: string; f: Packed }>(); private wants = new Map<string, number>();
   private acc = 0; private ball = -1; private stall = 0; private tBeat = 0; private tClock = 0; private tNeed = -9; private tHello = -9; private tBowl = 0; private sentFree = false; private closed = false;
 
@@ -71,7 +72,7 @@ export class Room {
     // two phones that can't reach each other talk through the host
     if (this.isHost && direct) {
       if (typeof m.to === 'string' && m.to !== this.me.id) { const p = this.peer.get(m.to); if (p) this.net.send({ ...m, via: 1 }, p); return; }
-      if (m.k === 't' || m.k === 'bowl' || m.k === 'react') for (const p of this.players) if (p.id !== o && p.on && p.id !== this.me.id && this.links.has(p.id) && !this.links.get(p.id)!.includes(o)) { const q = this.peer.get(p.id); if (q) this.net.send({ ...m, via: 1 }, q); }
+      if (m.k === 't' || m.k === 'bowl' || m.k === 'grab' || m.k === 'react') for (const p of this.players) if (p.id !== o && p.on && p.id !== this.me.id && this.links.has(p.id) && !this.links.get(p.id)!.includes(o)) { const q = this.peer.get(p.id); if (q) this.net.send({ ...m, via: 1 }, q); }
     }
     switch (m.k) {
       case 'hello': if (this.isHost) this.join(m.p); break;
@@ -81,6 +82,7 @@ export class Room {
       case 'team': if (this.isHost && !this.game) this.setTeam(o, m.team === 1 ? 1 : 0); break;
       case 't': if (m.g === this.game?.id && Number.isInteger(m.b) && Number.isFinite(m.t) && Array.isArray(m.ops)) { const key = m.b + ' ' + o, old = this.clocks.get(key); if (!old || m.t >= old.t || m.ops.length > old.ops.length) this.clocks.set(key, m); } break;
       case 'bowl': if (m.g === this.game?.id && Number.isInteger(m.b) && m.d && this.match && m.b === this.match.ballNo ? this.match.bowler === o : m.g === this.game?.id) this.bowls.set(m.b, m.d); break;
+      case 'grab': if (m.g === this.game?.id && Number.isInteger(m.b) && (m.e === null || m.e === 'ai' || Number.isFinite(m.e)) && this.match && m.b >= this.match.ballNo && m.b < this.match.ballNo + 9) this.grabs.set(m.b + ' ' + o, m.e); break;
       case 'react': if (Number.isInteger(m.n)) this.h.react(o, m.n); break;
       case 'need': if (this.isHost && this.match && this.start) this.to(o, { k: 'snap', g: this.game!.id, s: this.start }); break;
       case 'snap': if (o === this.host && m.g === this.game?.id) { this.snap = m.s; this.compare(); } break;
@@ -133,9 +135,21 @@ export class Room {
   /** My shot, taken at once. */
   shot(s: ShotInput) { const m = this.match; if (!m || m.batter !== this.me.id || this.leader !== this.me.id || m.phase !== 'flight' || m.swing) return; const t = m.tick; if (m.shot(s)) { this.ops.push({ t, shot: s }); this.done = this.ops.length; this.sendClock(); } }
 
+  /** My hands go up. */
+  tapCatch() { const m = this.match; if (!m?.tapCatch()) return; this.sayGrab(); }
+  private sayGrab() { const m = this.match!; if (this.saidGrab === m.ballNo) return; this.saidGrab = m.ballNo; this.all({ k: 'grab', g: this.game!.id, b: m.ballNo, e: m.grab!.e }); }
+  /** A high ball: the catcher's phone says how it went. If it can't, the host lets the computer catch. */
+  private catches(m: Match) {
+    const g = m.grab; if (!g) return;
+    if (g.who === this.me.id) { if (g.e !== undefined && g.e !== 'ai') this.sayGrab(); }
+    if (g.e !== undefined) return;
+    for (const o of [g.who, this.host]) { const e = this.grabs.get(m.ballNo + ' ' + o); if (e !== undefined && (o === g.who || e === 'ai')) return m.setGrab(e); }
+    if (this.isHost && g.who !== this.me.id && (!this.on(g.who) || (m.held && this.stall > 2))) { m.setGrab('ai'); this.saidGrab = -1; this.sayGrab(); }
+  }
+
   // ---------------------------------------------------------------- the match
   private begin() {
-    this.clocks.clear(); this.bowls.clear(); this.pend = null; this.ops = []; this.done = 0; this.snap = null; this.start = null; this.ball = -1; this.acc = 0; this.stall = 0; this.tNeed = -9;
+    this.clocks.clear(); this.bowls.clear(); this.grabs.clear(); this.saidGrab = -1; this.pend = null; this.ops = []; this.done = 0; this.snap = null; this.start = null; this.ball = -1; this.acc = 0; this.stall = 0; this.tNeed = -9;
     const g = this.game; this.match = g ? new Match('match', g.level, g.seed, { teams: g.teams, me: this.me.id }) : null; this.h.game(g);
     if (g && !this.isHost) this.to(this.host, { k: 'need' }); // it may have been running for a while
   }
@@ -143,7 +157,7 @@ export class Room {
   private sendClock() { const m = this.match!; this.tClock = this.time; this.sentFree = !this.open; this.all({ k: 't', g: this.game!.id, b: m.ballNo, t: m.tick, free: !this.open, ops: this.ops } satisfies Record<string, unknown>); }
   private newBall() {
     const m = this.match!; this.ball = m.ballNo; this.ops = []; this.done = 0; this.sentFree = false; this.start = m.save(); this.stall = 0; if (this.pend && this.pend.b < m.ballNo) this.pend = null;
-    for (const k of this.clocks.keys()) if (parseInt(k) < m.ballNo) this.clocks.delete(k); for (const k of this.bowls.keys()) if (k < m.ballNo) this.bowls.delete(k);
+    for (const k of this.clocks.keys()) if (parseInt(k) < m.ballNo) this.clocks.delete(k); for (const k of this.bowls.keys()) if (k < m.ballNo) this.bowls.delete(k); for (const k of this.grabs.keys()) if (parseInt(k) < m.ballNo) this.grabs.delete(k);
     if (this.isHost) this.all({ k: 'snap', g: this.game!.id, s: this.start }); else this.compare();
   }
   /** Are we where the host is? If not, take its word for it. */
@@ -172,13 +186,16 @@ export class Room {
       if (!this.open) { for (const k of this.clocks.keys()) if (parseInt(k) > m.ballNo) rate = 1.5; } // they are already at the next ball
       else { const ahead = c ? (c.t - m.tick) * DT : 0; rate = c?.free ? 1.15 : ahead <= 0 ? 0 : Math.max(0.4, Math.min(4, 1 + (ahead - this.lag) * 3)); }
     }
+    this.catches(m); // the others ease off a little, so the catcher's word is there when the ball comes down
+    if (m.held) rate = 0; else if (m.grab && m.grab.e === undefined && m.grab.who !== this.me.id) rate = Math.min(rate, 0.88);
     if (rate === 0) this.stall += dt; // waiting for word from the leading phone
     this.acc += dt * rate;
-    while (this.acc >= DT) {
+    while (this.acc >= DT && !m.held) {
       while (this.done < this.ops.length && this.ops[this.done].t <= m.tick) { const o = this.ops[this.done++]; if (o.shot) m.shot(o.shot); else m.bowl(o.ai ? m.aiBowl() : o.bowl!, !!o.human); }
       if (lead) { this.serve(m); } else if (this.open && !(c && (c.free || m.tick < c.t))) { this.acc = 0; break; }
       this.acc -= DT; this.stall = 0; const b = m.ballNo; m.step(); flush(); if (this.match !== m) return;
       if (m.ballNo !== b) { this.newBall(); flush(); this.acc = 0; break; }
+      if (m.grab) this.catches(m);
     }
     if (lead && this.ball === m.ballNo && (this.time - this.tClock > (this.open ? 0.04 : 0.5) || (!this.open && !this.sentFree))) this.sendClock();
     if (this.stall > 2.5) { this.compare(); if (this.time - this.tNeed > 2.5) { this.tNeed = this.time; this.to(this.host, { k: 'need' }); } }

@@ -18,10 +18,10 @@ class Wire {
   }
   run(dt: number, asleep = new Set<string>()) { this.now += dt; const due = this.q.filter(m => m.at <= this.now && !asleep.has(m.to)); this.q = this.q.filter(m => !due.includes(m)); for (const m of due.sort((a, b) => a.at - b.at)) m.run(); }
 }
-interface Phone { r: Room; faces: Record<string, string>; log: string[]; rng: Rng; waitTill: number; plan: { b: number; at: number; a: number; p: number } | null }
+interface Phone { r: Room; faces: Record<string, string>; log: string[]; rng: Rng; waitTill: number; grabErr: number; plan: { b: number; at: number; a: number; p: number } | null }
 function world(n: number, lag: number, seed = 1, cut: string[] = []) {
   const w = new Wire(lag); cut.forEach(c => w.cut.add(c)); const ph: Phone[] = [];
-  const add = (i: number) => { const id = 'p' + i, p: Phone = { r: null!, faces: {}, log: [], rng: new Rng(seed * 100 + i), waitTill: 0, plan: null }; p.r = new Room(w.open(id), { id, name: 'N' + i, face: 'h' + i }, { room() {}, game() {}, react() {}, myFace: () => ({ pic: 'face of ' + id }) as Packed, face: (o, _h, f) => { p.faces[o] = String(f.pic); } }, i === 0); ph.push(p); return p; };
+  const add = (i: number) => { const id = 'p' + i, p: Phone = { r: null!, faces: {}, log: [], rng: new Rng(seed * 100 + i), waitTill: 0, grabErr: 0, plan: null }; p.r = new Room(w.open(id), { id, name: 'N' + i, face: 'h' + i }, { room() {}, game() {}, react() {}, myFace: () => ({ pic: 'face of ' + id }) as Packed, face: (o, _h, f) => { p.faces[o] = String(f.pic); } }, i === 0); ph.push(p); return p; };
   for (let i = 0; i < n; i++) add(i);
   const asleep = new Set<string>();
   const step = (dt = 1 / 30) => {
@@ -29,7 +29,8 @@ function world(n: number, lag: number, seed = 1, cut: string[] = []) {
     for (const p of ph) { const r = p.r; if (asleep.has(r.me.id)) continue; r.tick(dt); const m = r.match;
       if (m && m.phase === 'ready' && m.mine && !m.userBats && m.pt > 0.5) r.bowl({ type: p.rng.chance(0.4) ? 'spin' : 'fast', x: p.rng.range(-0.4, 0.5), z: p.rng.range(-7, -2), pace: p.rng.next(), curl: p.rng.range(-1, 1) });
       if (m && m.phase === 'flight' && m.mine && m.userBats && m.read && !m.swing) { if (p.plan?.b !== m.ballNo) p.plan = { b: m.ballNo, at: m.read.t - LEAD + p.rng.gauss() * 0.05, a: p.rng.range(-1.2, 1.2), p: p.rng.next() }; if (m.ft >= p.plan.at) r.shot({ kind: 'swing', angle: p.plan.a, power: p.plan.p, at: m.ft }); }
-      r.drive(dt, e => { if (e.k === 'out' || e.k === 'runs' || e.k === 'six' || e.k === 'four' || e.k === 'wide') p.log.push(e.k + (e.k === 'runs' ? e.n : '')); });
+      if (m?.catching && m.hitT >= m.grab!.t + p.grabErr) r.tapCatch(); if (m && !m.catching) p.grabErr = p.rng.gauss() * 0.12;
+      r.drive(dt, e => { if (e.k === 'out' || e.k === 'runs' || e.k === 'six' || e.k === 'four' || e.k === 'wide' || e.k === 'drop' || e.k === 'skyer') p.log.push(e.k + (e.k === 'runs' ? e.n : e.k === 'skyer' ? e.who : '')); });
     }
   };
   const until = (f: () => boolean, max: number) => { for (let t = 0; t < max; t += 1 / 30) { if (f()) return true; step(); } return f(); };
@@ -38,6 +39,26 @@ function world(n: number, lag: number, seed = 1, cut: string[] = []) {
 const score = (p: Phone) => { const m = p.r.match!; return JSON.stringify([m.phase, m.runs, m.wkts, m.balls]); };
 
 describe('a room of friends', () => {
+  it('high balls go to the ones who are not bowling, and every phone agrees whether they were caught', () => {
+    const who = new Set<string>(); let n = 0, out = 0;
+    for (let k = 0; k < 6; k++) {
+      const { ph, until } = world(6, 0.12, 200 + k); until(() => ph.every(p => p.r.players.length === 6), 20); ph[0].r.startGame('normal');
+      expect(until(() => { for (const p of ph) { const m = p.r.match; if (m?.grab) expect([m.bowler, ...m.others]).toContain(m.grab.who); } return ph.every(p => p.r.match?.phase === 'over'); }, 900)).toBe(true);
+      for (const p of ph) { expect(p.log).toEqual(ph[0].log); expect(p.r.fixes + p.r.jumps).toBe(0); }
+      ph[0].log.forEach((e, i) => { if (e.startsWith('skyer')) { n++; who.add(e); if (ph[0].log[i + 1] === 'out') out++; } });
+    }
+    expect(n).toBeGreaterThan(5); expect(who.size).toBeGreaterThan(2); expect(out).toBeGreaterThan(0); expect(out).toBeLessThan(n);
+  });
+  it('does not wait for ever for a catcher whose phone went to sleep', () => {
+    let tried = 0;
+    for (let k = 0; k < 8 && tried < 2; k++) {
+      const { ph, until, asleep } = world(6, 0.05, 300 + k); until(() => ph.every(p => p.r.players.length === 6), 20); ph[0].r.startGame('normal');
+      if (!until(() => !!ph[0].r.match?.grab && ph[0].r.match.catching === false && ph[0].r.match.grab.e === undefined, 300)) continue; tried++;
+      const m = ph[0].r.match!, b = m.ballNo; asleep.add(m.grab!.who); expect(until(() => m.ballNo > b || m.phase === 'break' || m.phase === 'over', 14)).toBe(true);
+      asleep.clear(); expect(until(() => ph.every(p => p.r.match?.phase === 'over'), 900)).toBe(true); for (const p of ph) expect(score(p)).toBe(score(ph[0]));
+    }
+    expect(tried).toBeGreaterThan(0);
+  });
   for (const [n, lag] of [[2, 0.03], [3, 0.12], [6, 0.06], [6, 0.3]] as const) it(`${n} phones, ${lag * 1000} ms apart, see the same match`, () => {
     const { ph, until } = world(n, lag, n); expect(until(() => ph.every(p => p.r.players.length === n), 20)).toBe(true);
     expect(until(() => ph.every(p => Object.keys(p.faces).length === n - 1), 20)).toBe(true); // every face on every phone

@@ -107,11 +107,13 @@ function on(e: Ev) {
     case 'wall': sfx.wall(); break;
     case 'building': if (e.speed > 2) sfx.thud(); break;
     case 'pickup': sfx.thud(); break;
-    case 'drop': bill.drops++; sfx.boing(); ui.say(pick(J.drop), head(e.f), false, 1800); break;
+    case 'skyer': sfx.pop(); if (g.catching) { ui.shout('YOUR CATCH!', '', '#06b98a', true, 1000); ui.tip('Tap when the ring closes'); sfx.buzz(60); } else if (g.seats) ui.tip(`${nameOf(e.who)} is under it!`); break;
+    case 'grab': ui.tip(''); if (g.grab?.who === (g.seats ? me : 'you')) ui.timing(e.err, e.window, e.perfect, true); break;
+    case 'drop': ui.tip(''); bill.drops++; sfx.boing(); ui.say(pick(J.drop), head(e.f), false, 1800); break;
     case 'four': sfx.cheer(0.6); ui.shout('FOUR!', pick(J.four), '#3a86ff', false, 2000); ui.score(g); break;
     case 'six': bill.lost++; bill.best = Math.max(bill.best, e.dist); sfx.cheer(1); sfx.dhol(); ui.shout('SIX!', `${e.dist} m. ${pick(J.six)}`, '#06b98a', false, 2900); ui.score(g); break;
     case 'wide': ui.shout('WIDE', 'One free run', '#7a5cff', true, 1400); ui.score(g); break;
-    case 'out': ui.show('gun', false); if (e.how === 'bowled') sfx.stumps(); else sfx.thud(); setTimeout(() => (g.userBats ? sfx.aww() : sfx.cheer(1)), 200); if (!g.userBats) sfx.dhol(); ui.shout(e.how === 'bowled' ? 'BOWLED!' : 'CAUGHT!', pick(J[e.how]), g.userBats ? '#ff4d6d' : '#06b98a', false, 2400); (document.querySelector('#shout b') as HTMLElement).style.fontSize = 'min(17cqw,84px)'; ui.score(g); break;
+    case 'out': ui.tip(''); ui.show('gun', false); if (e.how === 'bowled') sfx.stumps(); else sfx.thud(); setTimeout(() => (g.userBats ? sfx.aww() : sfx.cheer(1)), 200); if (!g.userBats) sfx.dhol(); ui.shout(e.how === 'bowled' ? 'BOWLED!' : 'CAUGHT!', e.how === 'caught' && g.grab?.caught ? (g.seats ? `${nameOf(g.grab.who)}: ` : '') + pick(J.grab) : pick(J[e.how]), g.userBats ? '#ff4d6d' : '#06b98a', false, 2400); (document.querySelector('#shout b') as HTMLElement).style.fontSize = 'min(17cqw,84px)'; ui.score(g); break;
     case 'runs': ui.score(g); if (e.n) { ui.shout(`+${e.n}`, '', '#3a86ff', true, 1000); sfx.pop(); } break;
     case 'break': sfx.cheer(0.7); if (g.seats) ui.netCard(g, bill, false); else ui.card(g, bill); break;
     case 'end': if (g.result === 'win') { sfx.win(); view.stage.cheer(1.2); } else sfx.lose(); if (g.seats) ui.netCard(g, bill, !!room?.isHost); else ui.card(g, bill); break;
@@ -119,7 +121,7 @@ function on(e: Ev) {
 }
 
 const input = new Input(game, $('ink') as HTMLCanvasElement, {
-  mode: () => (!m || !m.mine || (m.seats && m.side < 0) ? null : m.userBats ? (m.phase === 'flight' ? 'bat' : null) : m.phase === 'ready' ? 'bowl' : null),
+  mode: () => m?.catching ? 'catch' : (!m || !m.mine || (m.seats && m.side < 0) ? null : m.userBats ? (m.phase === 'flight' ? 'bat' : null) : m.phase === 'ready' ? 'bowl' : null),
   swipe(s) { if (m && m.phase === 'flight') (m.seats && room ? room : m).shot({ kind: s.tap ? 'block' : 'swing', angle: s.angle, power: s.power, at: m.ft - (performance.now() - s.start) / 1000 }); },
   flick(f) {
     if (!m) return;
@@ -129,6 +131,7 @@ const input = new Input(game, $('ink') as HTMLCanvasElement, {
     const d = { type: ui.ball, x: view.aim.x + r() * wild, z: view.aim.z + r() * wild * 3.2, pace: f.pace, curl: -f.curl };
     sfx.buzz(12); if (m.seats && room) { if (room.bowl(d)) ui.show('pad', false); } else m.bowl(d);
   },
+  grab() { if (!m) return; sfx.buzz(20); if (m.seats && room) room.tapCatch(); else m.tapCatch(); },
   weak() { ui.shout('Flick it up!', '', '#7a5cff', true, 900); },
   aim(x, y) { view.pick(x, y - 34); /* a little above the finger, so it isn't hidden */ },
 });
@@ -146,7 +149,7 @@ function tick(dt: number) {
   if (room) { room.tick(dt); if (m) room.drive(sd, on); else if ((lobbyT += dt) > 1) { lobbyT = 0; lobby.paint(true); } }
   if (m && !m.seats) { acc += sd; while (acc >= DT) { m.step(); acc -= DT; if (m.events.length) for (const e of m.events.splice(0)) on(e); if (!m) break; } }
   view.update(dt, m, sd); input.draw(game.clientWidth, game.clientHeight); ui.frame();
-  if (m?.seats && m.phase !== 'break' && m.phase !== 'over') ui.tags((m.phase === 'live' || m.phase === 'dead' ? [] : [m.batter, m.bowler, ...m.waiting, ...m.others]).filter(id => id && id !== me).map(id => ({ name: nameOf(id), at: view.above(id) }))); else if (room && !m && lobby.visible) ui.tags(room.players.map(p => ({ name: p.name, at: view.above(p.id) }))); else ui.tags([]);
+  if (m?.seats && m.phase !== 'break' && m.phase !== 'over') ui.tags((m.grab && !view.closeUp && (m.phase === 'live' || m.grab.caught) ? [m.grab.who] : m.phase === 'live' || m.phase === 'dead' ? [] : [m.batter, m.bowler, ...m.waiting, ...m.others]).filter(id => id && id !== me).map(id => ({ name: nameOf(id), at: view.above(id) }))); else if (room && !m && lobby.visible) ui.tags(room.players.map(p => ({ name: p.name, at: view.above(p.id) }))); else ui.tags([]);
 }
 if (new URLSearchParams(location.search).has('test')) (globalThis as any).__tick = tick; else requestAnimationFrame(frame); // ?test: the test script turns the clock
 

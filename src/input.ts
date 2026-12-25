@@ -3,7 +3,7 @@
 export interface Swipe { angle: number; power: number; start: number; tap: boolean }
 export interface Flick { pace: number; curl: number; drift: number }
 interface Handlers {
-  mode(): 'bat' | 'bowl' | null;
+  mode(): 'bat' | 'bowl' | 'catch' | null; grab(): void;
   swipe(s: Swipe): void; flick(f: Flick): void; aim(x: number, y: number): void; weak(): void;
 }
 /** How long a swipe may take before the bat goes anyway (ms). It has to end before the bat arrives. */
@@ -20,7 +20,7 @@ export class Input {
   private at(e: PointerEvent) { const r = this.el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() }; }
   private down(e: PointerEvent) {
     if ((e.target as HTMLElement).closest('button') || this.id !== -1) return;
-    const m = this.h.mode(); if (!m) return;
+    const m = this.h.mode(); if (!m) return; if (m === 'catch') return this.h.grab(); // at once, on touch
     this.id = e.pointerId; try { this.el.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
     const p = this.at(e); this.pts = [p]; this.ink = [p]; this.moved = 0; this.done = false;
     this.kind = m === 'bat' ? 'bat' : p.y > this.el.clientHeight * 0.7 ? 'flick' : 'aim';

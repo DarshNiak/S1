@@ -12,10 +12,10 @@ export type Level = 'chill' | 'normal' | 'pro';
 export type Phase = 'ready' | 'runup' | 'flight' | 'live' | 'dead' | 'break' | 'over';
 
 export const RUNUP = 1.35, OVERS = 2, WICKETS = 3, RUN_TIME = 2.5;
-export const LEVELS: Record<Level, { bat: Timing; speed: [number, number]; aiSd: number; catch: number }> = {
-  chill: { bat: { window: 0.2, perfect: 0.05 }, speed: [12, 15], aiSd: 0.085, catch: 0.6 },
-  normal: { bat: { window: 0.15, perfect: 0.034 }, speed: [14, 19], aiSd: 0.066, catch: 0.78 },
-  pro: { bat: { window: 0.11, perfect: 0.023 }, speed: [17, 23], aiSd: 0.05, catch: 0.88 },
+export const LEVELS: Record<Level, { bat: Timing; speed: [number, number]; aiSd: number; catch: number; /** tap-to-catch: how far off a tap may be, seconds */ grab: number }> = {
+  chill: { bat: { window: 0.2, perfect: 0.05 }, speed: [12, 15], aiSd: 0.085, catch: 0.6, grab: 0.21 },
+  normal: { bat: { window: 0.15, perfect: 0.034 }, speed: [14, 19], aiSd: 0.066, catch: 0.78, grab: 0.155 },
+  pro: { bat: { window: 0.11, perfect: 0.023 }, speed: [17, 23], aiSd: 0.05, catch: 0.88, grab: 0.11 },
 };
 const AI_BAT: Timing = { window: 0.15, perfect: 0.03 };
 
@@ -26,6 +26,7 @@ export type Ev =
   | { k: 'bounce'; p: V3; speed: number } | { k: 'wall'; p: V3; speed: number } | { k: 'building'; p: V3; n: V3; i: number; speed: number }
   | { k: 'swing'; block: boolean } | { k: 'timing'; err: number; window: number; perfect: number; reach: boolean }
   | { k: 'hit'; c: Contact; p: V3; block: boolean } | { k: 'miss' }
+  | { k: 'skyer'; f: number; who: string } | { k: 'grab'; err: number; window: number; perfect: number }
   | { k: 'four' } | { k: 'six'; dist: number } | { k: 'wide' } | { k: 'pickup'; f: number } | { k: 'drop'; f: number }
   | { k: 'out'; how: 'bowled' | 'caught'; f: number } | { k: 'runs'; n: number } | { k: 'next' }
   | { k: 'break' } | { k: 'end' };
@@ -46,6 +47,11 @@ export const TURN = 2;
 const BREAK = 7;
 /** The state between two balls: enough to put a phone that fell behind back in step. */
 export interface Save { n: number; phase: Phase; innings: number; runs: number[]; wkts: number[]; balls: number[]; log: string[]; rng: number; last: BowlInput[]; field: number[][] }
+
+/** A high ball somebody has to catch by tapping. `e`: how far off the tap was (null: no tap, 'ai': the computer catches for them), undefined while we wait for it. */
+export interface Grab { f: number; who: string; /** the right moment to tap, on the clock of `hitT` */ t: number; from: number; window: number; e?: number | null | 'ai'; caught?: boolean }
+/** the hands go up a little before the ball lands in them */
+const REACH_UP = 0.22, SKY = 0.95;
 
 interface Plan { f: number; t: number; p: V3; air: boolean }
 
@@ -79,6 +85,7 @@ export class Match {
   private human = true;
   /** between friends: who bats, who bowls and who waits, fixed when the ball begins */
   batter = ''; bowler = ''; waiting: string[] = []; others: string[] = [];
+  grab: Grab | null = null;
   private facer = 0;
   private rng: Rng;
   private plan: Plan | null = null;
@@ -137,8 +144,21 @@ export class Match {
     return true;
   }
 
+  /** Is this phone's player the one who has to tap now? */
+  get catching() { const g = this.grab; return !!g && g.e === undefined && this.phase === 'live' && (!this.seats || g.who === this.seats.me); }
+  /** The ball is in the hands and we don't know yet whether they closed: time stands still. */
+  get held() { const g = this.grab, p = this.plan; return !!g && g.e === undefined && this.phase === 'live' && !!p && this.hitT + DT >= p.t; }
+  /** My tap. Taps right after the hit are fingers still busy with something else. */
+  tapCatch(): boolean { const g = this.grab; if (!g || !this.catching || this.hitT - g.from < 0.3) return false; this.setGrab(this.hitT - g.t); return true; }
+  setGrab(e: number | null | 'ai') {
+    const g = this.grab; if (!g || g.e !== undefined) return; g.e = e === 'ai' || (typeof e === 'number' && Number.isFinite(e)) ? e : null;
+    if (typeof g.e === 'number') this.emit({ k: 'grab', err: g.e, window: g.window, perfect: g.window * 0.3 });
+  }
+
   // ---------------------------------------------------------------- the clock
   step() {
+    if (this.catching && this.hitT > this.grab!.t + this.grab!.window) this.setGrab(null);
+    if (this.held) return;
     this.pt += DT; this.tick++;
     for (const f of this.fielders) f.actT += DT;
     switch (this.phase) {
@@ -294,7 +314,7 @@ export class Match {
       }
       if (this.plan) break;
     }
-    const p = this.plan as Plan | null;
+    const p = this.plan as Plan | null; if (p) this.sky(p);
     fs.forEach((f, i) => {
       if (f.act === 'fall' && i === slow) return;
       if (p && i === p.f) { f.act = 'chase'; f.tx = p.p.x; f.tz = p.p.z; }
@@ -304,6 +324,14 @@ export class Match {
         if (fs.every((g, j) => j === KEEPER || Math.hypot(b.p.x - g.x, b.p.z - g.z) >= d - 1e-6)) { f.act = 'chase'; f.tx = b.p.x; f.tz = b.p.z; }
       }
     });
+  }
+  /** Who gets to catch this one: whoever isn't bowling, in turns. Quick ones and the keeper's are left to the computer. */
+  private sky(p: Plan) {
+    if (!p.air || !this.contact || p.f === KEEPER || p.t - this.hitT < SKY || (!this.seats && this.userBats)) return;
+    const o = this.others, who = !this.seats ? 'you' : p.f === BOWLER || !o.length ? this.bowler : o[this.ballNo % o.length]; if (!who) return;
+    const sp = Math.hypot(this.contact.v.x, this.contact.v.y, this.contact.v.z);
+    this.grab = { f: p.f, who, t: p.t - REACH_UP, from: this.hitT, window: this.lv.grab * Math.max(0.8, 1 - Math.max(0, sp - 16) * 0.02) };
+    this.emit({ k: 'skyer', f: p.f, who });
   }
   private moveFielders() {
     this.fielders.forEach((f, i) => {
@@ -323,7 +351,9 @@ export class Match {
     const sp = Math.hypot(b.v.x, b.v.y, b.v.z);
     if (p.air && this.contact) {
       const ease = this.lv.catch - Math.max(0, sp - 16) * 0.025 + (p.t > 2 ? 0.08 : 0) - (this.contact.edge ? 0.2 : 0);
-      if (this.rng.chance(this.humanBat ? ease : 0.8)) {
+      const g = this.grab, e = g?.e, got = !g || typeof e !== 'number' && e !== null ? this.rng.chance(this.humanBat ? ease : 0.8) : e !== null && Math.abs(e) <= g.window;
+      if (g) g.caught = got;
+      if (got) {
         f.act = 'catch'; this.holder = p.f; this.holdT = 0;
         return this.out('caught', p.f);
       }
@@ -413,7 +443,7 @@ export class Match {
   private reset() {
     for (const f of this.fielders) { f.x = f.hx; f.z = f.hz; f.act = 'wait'; f.actT = 0; }
     this.ball = newBall(v3(RELEASE.x, 1, RELEASE.z), v3());
-    this.swing = null; this.contact = null; this.delivery = null; this.read = null; this.plan = null;
+    this.swing = null; this.contact = null; this.delivery = null; this.read = null; this.plan = null; this.grab = null;
     this.holder = -1; this.thrown = null; this.bowled = false; this.ran = 0; this.running = 0; this.batterX = -0.55; this.ft = 0;
     this.ballNo++; this.tick = 0; if (this.seats) this.striker = 0; this.seat();
     this.go('ready'); this.emit({ k: 'next' });

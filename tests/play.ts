@@ -8,13 +8,14 @@ const d = (o: Partial<BowlInput>): BowlInput => ({ type: 'fast', x: 0.2, z: -5, 
 /** Play a whole match: a pretend person with a given timing error (seconds). */
 export function play(level: Level, seed: number, sd: number) {
   const m = new Match('match', level, seed), r = new Rng(seed + 999), count: Record<string, number> = {};
-  let sent = false, steps = 0, at = 0;
+  let sent = false, steps = 0, at = 0, grabAt = -1;
   while (m.phase !== 'over' && steps++ < 240 * 900) {
     m.step();
     if (m.phase === 'flight' && m.userBats) {
       if (!sent) { sent = true; at = m.read!.t - LEAD + r.gauss() * sd; }
       if (!m.swing && m.ft >= at + 0.1) m.shot({ kind: 'swing', angle: m.read!.x * 1.5 + r.gauss() * 0.4, power: r.chance(0.5) ? 0.9 : 0.4, at });
     } else sent = false;
+    if (m.catching) { if (grabAt < 0) grabAt = m.grab!.t + r.gauss() * sd * 1.5; if (m.hitT >= grabAt) m.tapCatch(); } else grabAt = -1;
     if (m.phase === 'ready' && !m.userBats) m.bowl(d({ type: r.chance(0.5) ? 'fast' : 'spin', x: r.range(-0.3, 0.4), z: r.range(-8, -2), pace: r.next(), curl: r.range(-1, 1) }));
     if (m.phase === 'break') m.resume();
     for (const e of m.events.splice(0) as Ev[]) { const k = e.k === 'out' ? e.how : e.k; count[k] = (count[k] || 0) + 1; }

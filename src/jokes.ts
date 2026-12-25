@@ -6,6 +6,7 @@ export const J = {
   bowled: ['Timber!', 'Stumps have resigned', 'Gate was open', 'The wind did it'],
   caught: ['Safe hands!', 'Straight down the throat', 'Delivered to the address', 'Thanks for the catch!'],
   miss: ['Swing and a breeze', 'Fresh air shot', 'Nice fan, very cooling', 'Ball says bye'],
+  grab: ['What a catch!', 'Sticky hands!', 'Gotcha!', 'Plucked like a mango!'],
   drop: ['Butterfingers!', 'Greasy samosa hands!', 'It was slippery, okay?', 'Sun in my eyes!', 'I was on a call!'],
   aunty: ['WHO BROKE MY WINDOW?!', 'I know your mother!', 'That was imported glass!', 'Ball is MINE now!', 'Every evening! EVERY evening!', 'My biryani!!'],
   bowler: ['Watch this one', 'My knee hurts', 'This is for my scooter', 'Googly incoming... maybe', 'One minute, phone call', 'In my time I bowled 160'],
