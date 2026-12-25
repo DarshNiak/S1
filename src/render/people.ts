@@ -3,9 +3,9 @@
 import { BufferGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SphereGeometry, Vector3, type Scene } from 'three';
 import { ball, box, cyl, merge, paint, pill, ring } from './geo';
 import { std } from './stage';
-import { curtainGeo, hairGeo, makeHead, type Head } from './head';
+import { curtainGeo, hairGeo, hairMat, makeHead, type Head } from './head';
 import { rim } from './rim';
-import type { Face, Hair } from '../face';
+import type { Face } from '../face';
 
 const UP = new Vector3(0, 1, 0), a1 = new Vector3(), a2 = new Vector3(), a3 = new Vector3(), a4 = new Vector3(), q = new Quaternion(), m = new Matrix4(), s1 = new Vector3(), col = new Color();
 export const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
@@ -57,12 +57,16 @@ export const CAST: Record<string, Look> = {
 };
 
 /** `own`: only the hair, hat or pot and the ears, for a player's own head. */
-function headGeo(l: Look, own: Head | null = null, hair: Hair = 'short'): BufferGeometry {
+function headGeo(l: Look, own: Head | null = null, ears = true): BufferGeometry {
   const R = 0.33, bare = !!own, p: BufferGeometry[] = own ? [] : [paint(ball(R, 32, 24), l.skin, { scale: [1, 0.97, 0.95] })];
   const cap = (c: string, th: number, k = 1.05, tilt = -0.35, y = 0.01) => p.push(paint(new SphereGeometry(R * k, 30, 14, 0, Math.PI * 2, 0, th), c, { at: [0, y, 0], rot: [tilt, 0, 0], scale: [1, 1, 0.97] }));
-  for (const s of [-1, 1]) {
+  if (ears) for (const s of [-1, 1]) {
     const e = own?.ear ?? { x: 0.32, y: -0.01, z: 0 };
     p.push(paint(ball(0.07, 14, 12), l.skin, { at: [s * e.x, e.y, e.z], scale: own ? [0.5, 1.25, 0.85] : [0.6, 1, 0.8], rot: [0, own ? s * -0.35 : 0, 0] }));
+    if (own) { // the folds of a real ear
+      const dark = '#' + new Color(l.skin).multiplyScalar(0.72).getHexString();
+      p.push(paint(ring(0.058, 0.009), l.skin, { at: [s * (e.x + 0.02), e.y + 0.008, e.z + 0.012], rot: [0, s * (Math.PI / 2 - 0.35), 0], scale: [0.9, 1.22, 0.9] }), paint(ball(0.036, 12, 10), dark, { at: [s * (e.x + 0.013), e.y - 0.004, e.z + 0.014], scale: [0.5, 1.2, 0.8] }), paint(ball(0.03, 10, 8), l.skin, { at: [s * (e.x + 0.004), e.y - 0.082, e.z + 0.006], scale: [0.6, 0.9, 0.9] }));
+    }
     if (bare) continue;
     p.push(paint(ball(0.088, 18, 14), '#ffffff', { at: [s * 0.122, 0.055, 0.248], scale: [1, 1.12, 0.62] }));
     p.push(paint(pill(0.017, 0.085), l.style === 'bald' && l.beard ? '#f3f0ea' : l.hair, { at: [s * 0.13, 0.19, 0.266], rot: [0, 0, Math.PI / 2 + s * 0.22] }));
@@ -73,11 +77,8 @@ function headGeo(l: Look, own: Head | null = null, hair: Hair = 'short'): Buffer
   if (l.tash && !bare) for (const s of [-1, 1]) p.push(paint(ball(0.07, 14, 10), l.hair, { at: [s * 0.062, -0.088, 0.318], scale: [1.3, 0.52, 0.55], rot: [0, s * 0.3, s * 0.3] }));
   if (l.beard && !bare) p.push(paint(ball(0.21, 18, 12), l.hair, { at: [0, -0.21, 0.13], scale: [1.05, 0.85, 0.85] }), ...[-1, 1].map(s => paint(ball(0.06, 10, 8), l.hair, { at: [s * 0.055, -0.092, 0.31], scale: [1.2, 0.5, 0.6] })));
   if (l.specs && !bare) for (const s of [-1, 1]) p.push(paint(ring(0.105, 0.014), '#3a2a24', { at: [s * 0.124, 0.05, 0.31] }), paint(box(0.012, 0.014, 0.28, 0.005, 1), '#3a2a24', { at: [s * 0.265, 0.06, 0.17], rot: [0, s * 0.35, 0] }));
-  if (own && hair !== 'none') {
-    p.push(paint(hairGeo(own, l.style === 'pot' ? 0.022 : 0.05, hair === 'long'), l.hair));
-    if (hair === 'long') p.push(paint(curtainGeo(own), l.hair));
-  }
-  if (own && hair === 'none' && l.style !== 'pot') return merge(p);
+  if (!p.length) p.push(paint(ball(0.05, 6, 4), l.skin)); // ears under long hair: nothing to show, but a mesh needs something (hidden inside the head)
+  if (own && l.style !== 'pot') return merge(p);
   if (l.style === 'bald' && !own) p.push(paint(new SphereGeometry(R * 1.03, 24, 6, Math.PI * 1.02, Math.PI * 0.96, 1.6, 0.42), l.hair, { scale: [1.01, 0.97, 0.97] }));
   if (l.style === 'short') { cap(l.hair, 1.42); p.push(paint(ball(0.17, 14, 10), l.hair, { at: [0.08, 0.27, 0.14], scale: [1.2, 0.55, 0.8] })); }
   if (l.style === 'bun') { cap(l.hair, 1.5, 1.05, -0.5); p.push(paint(ball(0.155, 16, 12), l.hair, { at: [0, 0.27, -0.24] }), paint(ring(0.1, 0.03), '#ff8fab', { at: [0, 0.2, -0.2], rot: [-0.8, 0, 0] })); }
@@ -109,7 +110,7 @@ export type Anim = 'idle' | 'ready' | 'run' | 'bowl' | 'pick' | 'throw' | 'catch
 const shared = rim(std({ roughness: 0.55 }));
 
 export class Actor {
-  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private own: Head | null = null; private hat = true; private lift2 = 0; private blinkAt = 2; private face: Face | null = null; l: Look;
+  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private own: Head | null = null; private hair: Mesh[] = []; private hat = true; private lift2 = 0; private blinkAt = 2; private face: Face | null = null; l: Look;
   pos = new Vector3(); yaw = 0; anim: Anim = 'idle'; t = 0;
   /** what the eyes and head follow */
   look = new Vector3(0, 1, -8);
@@ -129,11 +130,15 @@ export class Actor {
   /** Wear somebody's own head (null: back to the cartoon one). Without `hat` you see their hair instead of the pot. */
   setFace(f: Face | null, hat = true) {
     if (f === this.face && hat === this.hat) return; this.face = f; this.hat = hat; const b = this.base;
-    if (this.own) { const m = this.own.mesh.material as MeshStandardMaterial; m.map?.dispose(); m.dispose(); this.own.mesh.geometry.dispose(); this.head.remove(this.own.mesh); this.own = null; }
+    if (this.own) { const m = this.own.mesh.material as MeshStandardMaterial; m.map?.dispose(); m.dispose(); this.own.mesh.geometry.dispose(); this.head.remove(this.own.mesh, ...this.hair); for (const h of this.hair) { h.geometry.dispose(); (h.material as MeshStandardMaterial).dispose(); } this.hair = []; this.own = null; }
     if (f) { this.own = makeHead(f); this.head.add(this.own.mesh); }
+    if (f && f.hair !== 'none') {
+      const mat = hairMat(f.hairColor), long = f.hair === 'long', g = [hairGeo(this.own!, b.style === 'pot' && hat ? 0.022 : 0.05, long)]; if (long) g.push(curtainGeo(this.own!));
+      this.hair = g.map(x => { const h = new Mesh(x, mat); h.castShadow = true; this.head.add(h); return h; });
+    }
     this.l = f ? { ...b, skin: f.skin, hair: f.hairColor, style: b.style === 'pot' && hat ? 'pot' : 'bald', sleeve: b.sleeve === b.skin ? f.skin : b.sleeve } : b;
     this.lift2 = this.own ? Math.max(0, -0.3 - this.own.chin) * 0.85 : 0; // room for the chin above the shoulders
-    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, this.own, f?.hair); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
+    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, this.own, f?.hair !== 'long'); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
   }
   /** Smile, sulk and blink. */
   private act(dt: number) {

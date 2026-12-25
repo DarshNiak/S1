@@ -14,7 +14,7 @@ against the computer, built to get the ball, the bat and the controls right befo
 
 - **Add your face** (menu): take a selfie or choose a photo, for you and for your batting partner. The game finds 468 points on the
   face (MediaPipe Face Landmarker, running on the phone; about 8 MB, fetched only when this screen is opened) and builds a
-  cartoon head in that shape (`src/face.ts`, `src/render/head.ts`). The photo stays in this browser; it is never uploaded.
+  head in that shape, with the photo as its skin and strands of hair in the person's colour (`src/face.ts`, `src/render/head.ts`). The photo stays in this browser; it is never uploaded.
 
 ## Work on it
 `npm install`, then `npm run dev`; `npm test` checks the physics and plays whole matches; `npm run build` makes `dist/`.

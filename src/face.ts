@@ -4,8 +4,8 @@ import type { FaceLandmarker } from '@mediapipe/tasks-vision';
 export type Who = 'you' | 'partner';
 export type Hair = 'short' | 'long' | 'none';
 /** `pts`: 468 points as x, y, z in units of the photo's side, x right, y up, z towards the camera, head turned straight. `uv`: where each sits in the photo. */
-export interface Face { pts: number[]; uv: number[]; skin: string; hairColor: string; hair: Hair; canvas: HTMLCanvasElement }
-const TEX = 384, N = 468;
+export interface Face { pts: number[]; uv: number[]; skin: string; hairColor: string; hair: Hair; /** skin colour just inside each outline point (r, g, b 0..255) */ edge?: number[]; canvas: HTMLCanvasElement }
+const TEX = 768, N = 468;
 const key = (w: Who) => 'rs.face2.' + w;
 /** The outline of the face, from the top of the forehead round. */
 export const RIM = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
@@ -24,27 +24,27 @@ export function getFinder(): Promise<FaceLandmarker> {
   })().catch(e => { finder = null; throw e; }));
 }
 
-/** Calm the photo down to flat, toy-like colour while keeping eyes, brows and mouth crisp. */
+/** Take the camera's grain out of the skin; edges stay sharp. */
 function toy(im: ImageData, w: number) {
-  const s = new Uint8ClampedArray(im.data), d = im.data, R = 3;
+  const s = new Uint8ClampedArray(im.data), d = im.data, R = 2, E = 34;
   for (let y = R; y < w - R; y++) for (let x = R; x < w - R; x++) {
     const i = (y * w + x) * 4; let r = 0, g = 0, b = 0, n = 0;
     for (let v = -R; v <= R; v++) for (let u = -R; u <= R; u++) {
-      const j = i + (v * w + u) * 4, e = Math.abs(s[j] - s[i]) + Math.abs(s[j + 1] - s[i + 1]) + Math.abs(s[j + 2] - s[i + 2]), k = e > 66 ? 0 : 1 - e / 66;
+      const j = i + (v * w + u) * 4, e = Math.abs(s[j] - s[i]) + Math.abs(s[j + 1] - s[i + 1]) + Math.abs(s[j + 2] - s[i + 2]), k = e > E ? 0 : 1 - e / E;
       r += s[j] * k; g += s[j + 1] * k; b += s[j + 2] * k; n += k;
     }
     d[i] = r / n; d[i + 1] = g / n; d[i + 2] = b / n;
   }
 }
 
-/** Skin becomes one clean painted colour, so the game's own light shapes the face; eyes, brows, lips and beard stay from the photo. */
+/** Even out patchy light on the skin a little, so the game's own light shapes the face. Everything else stays as photographed. */
 function paintSkin(d: Uint8ClampedArray, skin: number[], keep: number[][]) {
   const lum = (r: number, g: number, b: number) => 0.3 * r + 0.59 * g + 0.11 * b, S = lum(skin[0], skin[1], skin[2]), st = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   for (let i = 0; i < d.length; i += 4) {
     const L = Math.max(0.05, lum(d[i], d[i + 1], d[i + 2]) / S), far = Math.abs(d[i] / L - skin[0]) + Math.abs(d[i + 1] / L - skin[1]) + Math.abs(d[i + 2] / L - skin[2]);
     const X = (i >> 2) % TEX, Y = Math.floor((i >> 2) / TEX); let safe = 1; for (const [x, y, a, b] of keep) safe = Math.min(safe, st(0.75, 1.25, Math.hypot((X - x) / a, (Y - y) / b)));
-    const k = safe * st(95, 25, far) * st(0.38, 0.72, L) * st(1.7, 1.25, L) * 0.78;
-    for (let q = 0; q < 3; q++) { const c = d[i + q] + (skin[q] - d[i + q]) * k; d[i + q] = c + (c - S * (L + (1 - L) * k)) * 0.12; } // and a little more colour
+    const k = safe * st(95, 25, far) * st(0.38, 0.72, L) * st(1.7, 1.25, L) * 0.3;
+    for (let q = 0; q < 3; q++) d[i + q] += (skin[q] - d[i + q]) * k;
   }
 }
 
@@ -65,25 +65,28 @@ export async function readFace(photo: HTMLCanvasElement): Promise<Face | null> {
   const im = g.getImageData(0, 0, TEX, TEX), d = im.data;
   const mid = (at: [number, number][], rad: number) => { const ch: number[][] = [[], [], []]; for (const [u, v] of at) for (let y = -rad; y <= rad; y++) for (let x = -rad; x <= rad; x++) { const X = Math.round(u * TEX) + x, Y = Math.round(v * TEX) + y; if (X < 0 || Y < 0 || X >= TEX || Y >= TEX) continue; const i = (Y * TEX + X) * 4; for (let q = 0; q < 3; q++) ch[q].push(d[i + q]); } return ch.map(a => a.sort((p, q) => p - q)[a.length >> 1] ?? 128); };
   const U = (i: number): [number, number] => [uv[i * 2], uv[i * 2 + 1]];
-  let skin = mid([50, 280, 205, 425, 151, 101, 330].map(U), 5);
+  let skin = mid([50, 280, 205, 425, 151, 101, 330].map(U), 9);
   const top = U(10), chin = U(152), up = (t: number): [number, number] => [top[0] + (top[0] - chin[0]) * t, top[1] + (top[1] - chin[1]) * t];
-  let hair = mid([up(0.12), up(0.16), up(0.2)], 6);
+  let hair = mid([up(0.12), up(0.16), up(0.2)], 12);
   // rescue photos that are too dark or too bright; otherwise leave people the colour they are
   const lum = 0.3 * skin[0] + 0.59 * skin[1] + 0.11 * skin[2], gain = lum < 80 ? Math.min(1.7, 80 / Math.max(20, lum)) : lum > 210 ? 210 / lum : 1;
   if (gain !== 1) { for (let i = 0; i < d.length; i++) if (i % 4 < 3) d[i] *= gain; skin = skin.map(v => v * gain); hair = hair.map(v => v * gain); }
-  toy(im, TEX); toy(im, TEX); 
+  toy(im, TEX); 
   // eyes and mouth stay exactly as they are
   const spot = (l: number, r: number, t: number, b: number, up: number): number[] => { const [A, B, C, D] = [l, r, t, b].map(U), w = Math.hypot(A[0] - B[0], A[1] - B[1]) * TEX; return [((A[0] + B[0]) / 2) * TEX, ((C[1] + D[1]) / 2) * TEX, w * 0.56, Math.max(w * up, Math.abs(C[1] - D[1]) * TEX * 0.62)]; };
   paintSkin(d, skin, [spot(33, 133, 159, 145, 0.3), spot(362, 263, 386, 374, 0.3), spot(61, 291, 0, 17, 0.2)]); g.putImageData(im, 0, 0);
+  // skin colour all the way round, so the photo runs into the head without a line; hair and shadows are left out
+  const nose = U(4), raw = RIM.map(i => { const u = U(i), m = mid([[u[0] + (nose[0] - u[0]) * 0.16, u[1] + (nose[1] - u[1]) * 0.16]], 12); return Math.abs(m[0] - skin[0]) + Math.abs(m[1] - skin[1]) + Math.abs(m[2] - skin[2]) > 120 ? skin : m; });
+  const edge = raw.flatMap((_, i) => [0, 1, 2].map(q => { let s = 0; for (let k = -3; k <= 3; k++) s += raw[(i + k + RIM.length) % RIM.length][q]; return Math.round(s / 7); }));
   const near = Math.abs(hair[0] - skin[0]) + Math.abs(hair[1] - skin[1]) + Math.abs(hair[2] - skin[2]) < 50;
-  return { pts: Q.flat().map(v => Math.round((v / side) * 1e4) / 1e4), uv: uv.map(v => Math.round(v * 1e4) / 1e4), skin: hex(skin), hairColor: near ? '#2b1d1a' : hex(hair), hair: near ? 'none' : 'short', canvas: c };
+  return { pts: Q.flat().map(v => Math.round((v / side) * 1e4) / 1e4), uv: uv.map(v => Math.round(v * 1e4) / 1e4), skin: hex(skin), hairColor: near ? '#2b1d1a' : hex(hair), hair: near ? 'none' : 'short', edge, canvas: c };
 }
 
 export function saveFace(w: Who, f: Face) { try { localStorage.setItem(key(w), JSON.stringify({ ...f, canvas: f.canvas.toDataURL('image/jpeg', 0.88) })); } catch { /* storage full or private window: it lasts until the page closes */ } }
 export async function loadFace(w: Who): Promise<Face | null> {
   try {
     const f = JSON.parse(localStorage.getItem(key(w)) || 'null'); if (!f || f.pts?.length !== N * 3 || f.uv?.length !== N * 2) return null;
-    const i = new Image(); i.src = f.canvas; await i.decode(); const c = canvas(TEX); c.getContext('2d')!.drawImage(i, 0, 0); return { ...f, canvas: c };
+    const i = new Image(); i.src = f.canvas; await i.decode(); const c = canvas(i.naturalWidth); c.getContext('2d')!.drawImage(i, 0, 0); return { ...f, canvas: c };
   } catch { return null; }
 }
 
@@ -117,7 +120,7 @@ export class FaceSheet {
       const f = this.file.files?.[0]; this.file.value = ''; if (!f) return;
       const i = new Image(), u = URL.createObjectURL(f); i.src = u;
       try { await i.decode(); } catch { this.note('That file could not be opened. Try another photo.'); return; } finally { setTimeout(() => URL.revokeObjectURL(u), 1000); }
-      const k = Math.min(1, 1280 / Math.max(i.naturalWidth, i.naturalHeight)), c = canvas(Math.round(i.naturalWidth * k), Math.round(i.naturalHeight * k)); c.getContext('2d')!.drawImage(i, 0, 0, c.width, c.height);
+      const k = Math.min(1, 1800 / Math.max(i.naturalWidth, i.naturalHeight)), c = canvas(Math.round(i.naturalWidth * k), Math.round(i.naturalHeight * k)); c.getContext('2d')!.drawImage(i, 0, 0, c.width, c.height);
       await this.find(c);
     });
     document.addEventListener('visibilitychange', () => { if (!this.open || this.face || this.busy) return; if (document.hidden) this.stop(); else void this.start(); });
@@ -138,7 +141,7 @@ export class FaceSheet {
   private async start(retry = false, keep = '') {
     this.stop(); this.face = null; this.h.preview(null, this.who); if (!keep) this.note('Opening the camera…'); this.paint(); const me = this.ask;
     try {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: this.who === 'you' ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 1280 } } });
+      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: this.who === 'you' ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } } });
       if (me !== this.ask) { s.getTracks().forEach(t => t.stop()); return; }
       this.stream = s; this.video.srcObject = s; this.video.classList.toggle('flip', s.getVideoTracks()[0].getSettings().facingMode !== 'environment'); await this.video.play();
       this.note(keep || 'Look straight at the camera, in good light. Move hair off your face.');

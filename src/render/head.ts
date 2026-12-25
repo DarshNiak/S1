@@ -1,5 +1,5 @@
-// A person's own head, as a toy: the real shape of their face in front, a round skull behind, joined without a seam.
-import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Mesh, MeshStandardMaterial, SRGBColorSpace } from 'three';
+// A person's own head: the real shape of their face in front, a round skull behind, joined without a seam.
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Mesh, MeshStandardMaterial, RepeatWrapping, SRGBColorSpace } from 'three';
 import { RIM, type Face } from '../face';
 import TRI from '../facemesh.json';
 import { rim } from './rim';
@@ -33,9 +33,9 @@ function outwards(g: BufferGeometry, i: number): BufferGeometry {
 
 /** Hair, sculpted like on a vinyl toy: the skull pushed outwards wherever hair grows, tucked just under the skin elsewhere. */
 export function hairGeo(h: Head, thick: number, long: boolean): BufferGeometry {
-  const A = 108, B = 41, pos: number[] = [], idx: number[] = [];
+  const A = 108, B = 41, W = A + 1, pos: number[] = [], idx: number[] = [], uv: number[] = [], edge: number[] = [];
   const at = (u: number, s: number) => { const j = (u / A) * M, i = Math.floor(j), f = j - i, a = h.surf(i, s), b = h.surf(i + 1, s); return a.map((v, k) => v + (b[k] - v) * f); };
-  for (let b = 0; b <= B; b++) for (let u = 0; u < A; u++) {
+  for (let b = 0; b <= B; b++) for (let u = 0; u <= A; u++) {
     const s = Math.max(0, b - 1) / (B - 1), [x, y, z] = at(u, s), l = Math.hypot(x, y, z), side = Math.abs(x);
     // hairline: over the forehead, down in front of the ear a little, round behind it, and across the neck
     const line = y > 0.13 ? 0.6 : y > 0.02 ? h.ear.z + 0.035 + (y - 0.02) * 0.9 : h.ear.z - 0.075;
@@ -43,49 +43,78 @@ export function hairGeo(h: Head, thick: number, long: boolean): BufferGeometry {
     const top = sm(0.08, 0.3, y), part = x + 0.1, quiff = top * sm(-0.05, 0.22, z) * (0.6 + 0.4 * sm(-0.12, 0.2, part));
     const locks = 0.5 + 0.5 * Math.sin(Math.atan2(x + 0.1, z + 0.32) * 13 + y * 9), split = 1 - 0.55 * top * Math.exp(-(part * part) / 0.0009);
     const t = grow * thick * (0.75 + 0.5 * top + quiff * 0.75) * split + grow * locks * thick * 0.24 - (1 - grow) * 0.02, k = (l + t) / l;
+    uv.push((u / A) * 5, s * 0.9); edge.push(b === 0 ? grow * 0.6 : grow);
     if (b === 0) { pos.push(x * 0.93, y * 0.93, z * 0.93); continue; } // tuck the edge into the head: no gap at the temples
     // the front edge hangs over the forehead
     const over = grow * sm(0.25, 0, s) * top * thick; pos.push(x * k * (1 + side * 0.02), y * k - over * 0.25, z * k + over * 0.35);
   }
-  for (let b = 0; b < B; b++) for (let u = 0; u < A; u++) { const n = (u + 1) % A, a = b * A + u, c = b * A + n, d = a + A, e = c + A; idx.push(a, d, c, c, d, e); }
+  for (let b = 0; b < B; b++) for (let u = 0; u < A; u++) { const a = b * W + u, c = a + 1, d = a + W, e = c + W; idx.push(a, d, c, c, d, e); }
   const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setIndex(idx); g.computeVertexNormals();
-  return outwards(g, 14 * A);
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aEdge', new BufferAttribute(new Float32Array(edge), 1));
+  return outwards(g, 14 * W);
 }
 
 /** Long hair below the skull: one thick wavy curtain from ear to ear, round the back. */
 export function curtainGeo(h: Head): BufferGeometry {
-  const A = 72, B = 22, pos: number[] = [], idx: number[] = [];
+  const A = 72, B = 22, pos: number[] = [], idx: number[] = [], uv: number[] = [];
   for (let b = 0; b <= B; b++) for (let i = 0; i <= A; i++) {
     // b runs down the outside, round the hem and up the inside; i from one ear to the other
     const a = Math.PI * (0.9 + (i / A) * 1.2), out = b <= B / 2, k = out ? b / (B / 2) : (B - b) / (B / 2), end = Math.min(1, Math.min(i, A - i) / 5), t = 0.05 * Math.sin((Math.min(1, end) * Math.PI) / 2) * Math.sqrt(Math.max(0, 1 - Math.max(0, (k - 0.8) / 0.2) ** 2));
-    const wave = Math.sin(a * 15 + k * 2) * 0.011 * end, R = 0.15 + 0.165 * Math.sqrt(Math.min(1, k / 0.34) * (2 - Math.min(1, k / 0.34))) + k * 0.035 - 0.05 * k ** 4 + (out ? t + wave : -t * 0.5) * sm(0, 0.3, k), y = 0.25 - k * (0.63 + 0.03 * Math.sin(a * 5));
-    pos.push(Math.cos(a) * R, y, Math.sin(a) * R * 0.93 + h.ear.z * 0.6 - 0.02);
+    const wave = Math.sin(a * 15 + k * 2) * 0.011 * end, R = 0.15 + 0.135 * Math.sqrt(Math.min(1, k / 0.34) * (2 - Math.min(1, k / 0.34))) + k * 0.06 - 0.05 * k ** 4 + (out ? t + wave : -t * 0.5) * sm(0, 0.3, k), y = 0.25 - k * (0.63 + 0.03 * Math.sin(a * 5));
+    uv.push((i / A) * 4, k * 0.9); pos.push(Math.cos(a) * R, y, Math.sin(a) * R * 0.93 + h.ear.z * 0.6 - 0.02);
   }
   const W = A + 1; for (let b = 0; b < B; b++) for (let i = 0; i < A; i++) { const p = b * W + i; idx.push(p, p + W, p + 1, p + 1, p + W, p + W + 1); }
-  const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setIndex(idx); g.computeVertexNormals(); return outwards(g, 5 * W + 20);
+  const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setIndex(idx); g.computeVertexNormals();
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aEdge', new BufferAttribute(new Float32Array(pos.length / 3).fill(1), 1)); return outwards(g, 5 * W + 20);
+}
+
+let strands: CanvasTexture | null = null;
+/** Hundreds of fine strands, light and dark, running from the front edge backwards. Drawn once. */
+function strandMap(): CanvasTexture {
+  if (strands) return strands;
+  const c = document.createElement('canvas'); c.width = c.height = 512; const g = c.getContext('2d')!; g.fillStyle = '#a8a8a8'; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 2600; i++) {
+    const x = Math.random() * 512, y = Math.random() * 640 - 128, l = 90 + Math.random() * 300, b = (Math.random() - 0.5) * 26, v = Math.random();
+    g.strokeStyle = v > 0.5 ? `rgba(255,255,255,${0.05 + v * 0.22})` : `rgba(20,20,20,${0.1 + v * 0.5})`; g.lineWidth = 0.7 + Math.random() * 1.6;
+    for (const o of [-512, 0, 512]) { g.beginPath(); g.moveTo(x + o, y); g.quadraticCurveTo(x + o + b, y + l / 2, x + o + b * 0.4, y + l); g.stroke(); }
+  }
+  strands = new CanvasTexture(c); strands.wrapS = strands.wrapT = RepeatWrapping; strands.anisotropy = 8; return strands;
+}
+export function hairMat(color: string): MeshStandardMaterial {
+  const t = strandMap();
+  return rim(new MeshStandardMaterial({ color: new Color(color).multiplyScalar(1.35), map: t, bumpMap: t, bumpScale: 1.6, roughness: 0.52 }), s => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aEdge; varying float vEdge;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vEdge = aEdge;');
+    // the hairline thins out strand by strand
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vEdge;').replace('#include <map_fragment>', `#include <map_fragment>
+      { float st = texture2D(map, vMapUv * vec2(2.0, 0.12)).g; if (vEdge < 0.06 + st * 0.42) discard; }`);
+  }, 0.2);
 }
 
 export function makeHead(f: Face): Head {
   const p = f.pts, P = Array.from({ length: N }, (_, i) => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
   // size it to the gang's heads: a big face, a little shorter than life, middle on the middle
   const half = (P[454][0] - P[234][0]) / 2, mx = (P[454][0] + P[234][0]) / 2, S = 0.292 / half, brow = (P[105][1] + P[334][1]) / 2;
-  const tall = (brow - P[152][1]) * S, SY = S * Math.max(0.8, Math.min(1, 0.5 / tall)), tip = P[4][2];
+  const tall = (brow - P[152][1]) * S, SY = S * Math.max(0.9, Math.min(1, 0.56 / tall)), tip = P[4][2];
   const V = P.map(([x, y, z]) => [(x - mx) * S, (y - brow) * SY + 0.12, 0.345 + (z - tip) * S * 0.92]);
-  // a touch of caricature: bigger eyes, more nose
+  // only a touch bigger eyes: they have to read from across the terrace
   const eyes = LIDS.map(([u, l]) => { const a = [...u, ...l]; return [0, 1, 2].map(k => a.reduce((s, i) => s + V[i][k], 0) / a.length); });
   for (const v of V) {
-    for (const e of eyes) { const dx = v[0] - e[0], dy = v[1] - e[1], w = Math.exp(-(dx * dx + dy * dy * 1.6) / 0.0085) * 0.36; v[0] += dx * w; v[1] += dy * w * 1.25; }
-    const nx = v[0] - V[4][0], ny = v[1] - V[4][1]; v[2] += 0.02 * Math.exp(-(nx * nx + ny * ny) / 0.0035);
+    for (const e of eyes) { const dx = v[0] - e[0], dy = v[1] - e[1], w = Math.exp(-(dx * dx + dy * dy * 1.6) / 0.0085) * 0.1; v[0] += dx * w; v[1] += dy * w * 1.25; }
+    const nx = v[0] - V[4][0], ny = v[1] - V[4][1]; v[2] += 0.006 * Math.exp(-(nx * nx + ny * ny) / 0.0035);
   }
   // the forehead curves back under the hair or the pot
   for (const v of V) { const l = Math.hypot(...v), max = 0.328, k = sm(0.1, 0.24, v[1]); if (l > max) { const s = 1 + (max / l - 1) * k; v[0] *= s; v[1] *= s; v[2] *= s; } }
 
-  const pos: number[] = V.flat(), uv: number[] = [], mix: number[] = [];
-  for (let i = 0; i < N; i++) { uv.push(f.uv[i * 2], 1 - f.uv[i * 2 + 1]); mix.push([0, 0.35, 0.8][DEPTH[i]] ?? 1); }
+  const pos: number[] = V.flat(), uv: number[] = [], mix: number[] = [], tone: number[] = [], wet: number[] = [];
+  // colours are kept as the screen shows them; the shader works in linear light
+  const sk = new Color(f.skin), col = (j: number) => { const e = f.edge, c = new Color(); return e ? c.setRGB(e[j * 3] / 255, e[j * 3 + 1] / 255, e[j * 3 + 2] / 255, SRGBColorSpace) : c.copy(sk); };
+  const WET = new Set([...LIDS.flat(2), 33, 133, 362, 263, 13, 14, 312, 82, 317, 87, 311, 81, 402, 178, 0, 17, 37, 267, 84, 314]);
+  for (let i = 0; i < N; i++) { uv.push(f.uv[i * 2], 1 - f.uv[i * 2 + 1]); mix.push([0, 0.45, 0.9][DEPTH[i]] ?? 1); wet.push(WET.has(i) ? 1 : 0);
+    let j = 0, d = 9; if (DEPTH[i] < 3) RIM.forEach((k, q) => { const e = Math.hypot(V[k][0] - V[i][0], V[k][1] - V[i][1], V[k][2] - V[i][2]); if (e < d) { d = e; j = q; } }); const c = col(j); tone.push(c.r, c.g, c.b); }
   // from the outline round to the back of the head
   const idx = [...TRI], surf = skull(V);
-  for (let r = 1; r <= RINGS; r++) for (let j = 0; j < M; j++) { pos.push(...surf(j, r / (RINGS + 1))); uv.push(0, 0); mix.push(0); }
-  const pole = pos.length / 3; pos.push(0, 0, -0.325); uv.push(0, 0); mix.push(0);
+  for (let r = 1; r <= RINGS; r++) for (let j = 0; j < M; j++) { pos.push(...surf(j, r / (RINGS + 1))); uv.push(0, 0); mix.push(0); wet.push(0); const c = col(j).lerp(sk, sm(0, 0.5, r / RINGS)); tone.push(c.r, c.g, c.b); }
+  const pole = pos.length / 3; pos.push(0, 0, -0.325); uv.push(0, 0); mix.push(0); wet.push(0); tone.push(sk.r, sk.g, sk.b);
   const at = (r: number, j: number) => (r === 0 ? RIM[j % M] : N + (r - 1) * M + (j % M));
   // which way round the outline runs, so the back faces outwards like the front
   let same = false; for (let i = 0; i < TRI.length; i += 3) for (let k = 0; k < 3; k++) if (TRI[i + k] === RIM[0] && TRI[i + ((k + 1) % 3)] === RIM[1]) same = true;
@@ -96,7 +125,7 @@ export function makeHead(f: Face): Head {
   let front = 0; for (let i = 0; i < TRI.length; i += 3) { const [a, b, c] = [TRI[i], TRI[i + 1], TRI[i + 2]].map(k => V[k]); front += (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); }
   if (front < 0) for (let i = 0; i < idx.length; i += 3) [idx[i], idx[i + 1]] = [idx[i + 1], idx[i]];
 
-  const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aMix', new BufferAttribute(new Float32Array(mix), 1)); g.setIndex(idx); g.computeVertexNormals();
+  const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aMix', new BufferAttribute(new Float32Array(mix), 1)); g.setAttribute('aTone', new BufferAttribute(new Float32Array(tone), 3)); g.setAttribute('aWet', new BufferAttribute(new Float32Array(wet), 1)); g.setIndex(idx); g.computeVertexNormals();
   // expressions: smile, sulk, blink
   const shape = (fn: (i: number, v: number[]) => number[]) => { const a = new Float32Array(pos.length); V.forEach((v, i) => a.set(fn(i, v), i * 3)); return new BufferAttribute(a, 3); };
   const mouth = (up: number, out: number) => shape((_, v) => { let y = 0, x = 0, z = 0; for (const c of [61, 291]) { const e = V[c], w = Math.exp(-((v[0] - e[0]) ** 2 + (v[1] - e[1]) ** 2) / 0.0035), s = Math.sign(e[0]); y += up * w; x += out * s * w; z -= out * 0.5 * w; } return [x, y, z]; });
@@ -104,11 +133,14 @@ export function makeHead(f: Face): Head {
   g.morphAttributes.position = [mouth(0.026, 0.014), mouth(-0.03, -0.004), blink]; g.morphTargetsRelative = true;
 
   const t = new CanvasTexture(f.canvas); t.colorSpace = SRGBColorSpace; t.anisotropy = 8;
-  const mat = rim(new MeshStandardMaterial({ map: t, roughness: 0.6 }), s => {
-    s.uniforms.uSkin = { value: new Color(f.skin) };
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aMix; varying float vMix;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vMix = aMix;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vMix; uniform vec3 uSkin;').replace('#include <map_fragment>', 'diffuseColor.rgb = mix(uSkin, texture2D(map, vMapUv).rgb, smoothstep(0.0, 1.0, vMix));');
-  });
+  const mat = rim(new MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 0.9, roughness: 0.58 }), s => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aMix, aWet; attribute vec3 aTone; varying float vMix, vWet; varying vec3 vTone;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vMix = aMix; vWet = aWet; vTone = aTone;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vMix, vWet; varying vec3 vTone;').replace('#include <map_fragment>', `
+      // a little cooler than the evening sun, so skin keeps its own colour
+      diffuseColor.rgb = mix(vTone, texture2D(map, vMapUv).rgb, smoothstep(0.0, 1.0, vMix)) * vec3(0.95, 1.0, 1.1);`)
+      .replace('#include <normal_fragment_maps>', 'vec3 plain = normal;\n#include <normal_fragment_maps>\n normal = normalize(mix(plain, normal, smoothstep(0.4, 1.0, vMix)));')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.16, vWet * 0.8);');
+  }, 0.16);
   const mesh = new Mesh(g, mat); mesh.castShadow = true;
   let low = 9; for (const v of V) low = Math.min(low, v[1]);
   const e = V[RIM[8]]; return { mesh, surf, ear: { x: Math.abs(e[0]) + 0.012, y: V[4][1] + 0.075, z: e[2] - 0.045 }, chin: low };
