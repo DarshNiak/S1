@@ -95,9 +95,11 @@ export class View {
   private kick(a: number) { if (!this.calm) this.shake = Math.max(this.shake, a); }
 
   faces: Record<Who, Face | null> = { you: null, partner: null };
+  /** A face being tried on: shown big, turning, without the pot. */
+  trying: Face | null = null;
   /** Your side wears the selfies: both batters while you bat, the bowler while you bowl. */
   private wear(m: Match | null) {
-    const bat = !m || m.userBats; this.batters[0].setFace(bat ? this.faces.you : null); this.batters[1].setFace(bat ? this.faces.partner : null); this.crew[BOWLER].setFace(bat ? null : this.faces.you);
+    const bat = !m || m.userBats; this.batters[0].setFace(this.trying ?? (bat ? this.faces.you : null), !this.trying); this.batters[1].setFace(bat ? this.faces.partner : null); this.crew[BOWLER].setFace(bat ? null : this.faces.you);
   }
   /** The hero of the moment, for a close-up once the ball is dead: your striker, or you as the bowler. */
   private hero(m: Match): Actor | null {
@@ -166,7 +168,9 @@ export class View {
   // ---------------------------------------------------------------- people
   private idle(dt: number, t: number) {
     const all = [...this.batters, ...this.crew]; this.limbs.begin();
-    all.forEach((a, i) => { const an = (i / all.length) * 6.283; a.pos.set(Math.sin(an) * 2.7, 0, -8 + Math.cos(an) * 2.7); a.yaw = an; a.spin = 0; a.play('dance'); a.look.copy(this.cam.position); a.update(dt, t, this.limbs); });
+    all.forEach((a, i) => { const an = (i / all.length) * 6.283; a.pos.set(Math.sin(an) * 2.7, 0, -8 + Math.cos(an) * 2.7); a.yaw = an; a.spin = 0; a.play('dance'); a.look.copy(this.cam.position);
+      if (this.trying) { if (i) a.pos.z -= 5; else { a.pos.set(0, 0, -5); a.play(t % 5 < 3.4 ? 'idle' : 'dance'); a.yaw = Math.sin(t * 0.9) * 0.95; a.look.set(Math.sin(a.yaw) * 9, 1.25, -5 + Math.cos(a.yaw) * 9); } }
+      a.update(dt, t, this.limbs); });
     this.bats.forEach((b, i) => { b.position.set(i ? 1.1 : -1.1, 0.95, -8); b.rotation.set(0, t, i ? 0.3 : -0.3); }); this.limbs.end();
   }
   private people(m: Match, dt: number, t: number) {
@@ -252,7 +256,7 @@ export class View {
   // ---------------------------------------------------------------- cameras
   private camera(dt: number, m: Match | null) {
     const p = V(), l = V(); let k = 4, fov = 56; const bp = this.ballPos;
-    if (!m || m.phase === 'break' || m.phase === 'over') { const a = this.time * 0.13; p.set(Math.sin(a) * 2.2, 2.6, 2.6); l.set(0, 0.35, -8); if (m) p.set(Math.sin(a) * 3, 5, 9); k = 2.2; fov = 52; this.view = 'menu'; }
+    if (!m || m.phase === 'break' || m.phase === 'over') { const a = this.time * 0.13; p.set(Math.sin(a) * 2.2, 2.6, 2.6); l.set(0, 0.35, -8); if (m) p.set(Math.sin(a) * 3, 5, 9); k = 2.2; fov = 52; if (this.trying) { p.set(0, 1.42, -2.55); l.set(0, 0.98, -5); k = 6; fov = 46; } this.view = 'menu'; }
     else {
       if (m.phase === 'ready' || m.phase === 'runup') { const was = this.view; this.view = m.userBats ? 'bat' : 'bowl'; if (was !== this.view && was !== 'menu') this.snap = true; }
       if (this.view === 'bat') { p.set(0.42, 2.45, 4.5); l.set(0.12, 0.62, -8); k = 5; if (m.phase === 'flight') { l.x += Math.max(-0.4, Math.min(0.4, bp.x * 0.3)); } }

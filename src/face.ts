@@ -1,119 +1,160 @@
-// Selfies: take or choose a photo, line it up in the oval, and it becomes a player's face.
-// The picture is made small and kept in this browser only; nothing is uploaded.
+// Selfies: take or choose a photo, find the face in it, and turn its real shape into a cartoon head.
+// Everything happens on this phone: the photo and the shape stay in this browser and are never uploaded.
+import type { FaceLandmarker } from '@mediapipe/tasks-vision';
 export type Who = 'you' | 'partner';
-export interface Face { skin: string; canvas: HTMLCanvasElement }
-export const SIZE = 256;
-/** The oval, as a share of the square picture: half width and half height. */
-export const OVAL = { x: 0.4, y: 0.46 };
-const key = (w: Who) => 'rs.face.' + w;
+export type Hair = 'short' | 'long' | 'none';
+/** `pts`: 468 points as x, y, z in units of the photo's side, x right, y up, z towards the camera, head turned straight. `uv`: where each sits in the photo. */
+export interface Face { pts: number[]; uv: number[]; skin: string; hairColor: string; hair: Hair; canvas: HTMLCanvasElement }
+const TEX = 384, N = 468;
+const key = (w: Who) => 'rs.face2.' + w;
+/** The outline of the face, from the top of the forehead round. */
+export const RIM = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
 
-function canvas(n = SIZE) { const c = document.createElement('canvas'); c.width = c.height = n; return c; }
+const canvas = (w: number, h = w) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const hex = (c: number[]) => '#' + c.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 
-/** Even out the light, find the skin colour, and melt the edge of the photo into it. */
-export function makeFace(photo: CanvasImageSource): Face {
-  const src = canvas(), g = src.getContext('2d', { willReadFrequently: true })!; g.drawImage(photo, 0, 0, SIZE, SIZE);
-  const im = g.getImageData(0, 0, SIZE, SIZE), d = im.data, ch: number[][] = [[], [], []];
-  // both cheeks: the middle value ignores the odd hair, spot or shine
-  for (const cx of [0.32, 0.68]) for (let y = 0.5; y < 0.68; y += 0.012) for (let x = cx - 0.06; x < cx + 0.06; x += 0.012) { const i = (Math.floor(y * SIZE) * SIZE + Math.floor(x * SIZE)) * 4; for (let k = 0; k < 3; k++) ch[k].push(d[i + k]); }
-  const mid = ch.map(a => a.sort((p, q) => p - q)[a.length >> 1]), lum = 0.3 * mid[0] + 0.59 * mid[1] + 0.11 * mid[2];
-  // only rescue photos that are too dark or too bright; never change what colour someone is
-  const gain = lum < 75 ? Math.min(1.7, 75 / Math.max(20, lum)) : lum > 215 ? 215 / lum : 1;
-  if (gain !== 1) { for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) d[i + k] = Math.min(255, d[i + k] * gain); g.putImageData(im, 0, 0); }
-  const skin = '#' + mid.map(v => Math.min(255, Math.round(v * gain)).toString(16).padStart(2, '0')).join('');
-  g.globalCompositeOperation = 'destination-in'; g.translate(SIZE / 2, SIZE / 2); g.scale(OVAL.x * SIZE, OVAL.y * SIZE);
-  const r = g.createRadialGradient(0, 0, 0.76, 0, 0, 1); r.addColorStop(0, '#000'); r.addColorStop(1, '#0000'); g.fillStyle = r; g.fillRect(-2, -2, 4, 4);
-  const out = canvas(), o = out.getContext('2d')!; o.fillStyle = skin; o.fillRect(0, 0, SIZE, SIZE); o.drawImage(src, 0, 0);
-  return { skin, canvas: out };
+// ---------------------------------------------------------------- finding the face
+let finder: Promise<FaceLandmarker> | null = null;
+/** Loaded only when somebody opens the face sheet. */
+export function getFinder(): Promise<FaceLandmarker> {
+  return (finder ??= (async () => {
+    const [{ FaceLandmarker }, js, wasm] = await Promise.all([import('@mediapipe/tasks-vision'), import('@mediapipe/tasks-vision/vision_wasm_internal.js?url'), import('@mediapipe/tasks-vision/vision_wasm_internal.wasm?url')]);
+    const abs = (u: string) => new URL(u, document.baseURI).href;
+    return FaceLandmarker.createFromOptions({ wasmLoaderPath: abs(js.default), wasmBinaryPath: abs(wasm.default) }, { baseOptions: { modelAssetPath: abs('face_landmarker.task'), delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1, minFaceDetectionConfidence: 0.4 });
+  })().catch(e => { finder = null; throw e; }));
 }
+
+/** Calm the photo down to flat, toy-like colour while keeping eyes, brows and mouth crisp. */
+function toy(im: ImageData, w: number) {
+  const s = new Uint8ClampedArray(im.data), d = im.data, R = 3;
+  for (let y = R; y < w - R; y++) for (let x = R; x < w - R; x++) {
+    const i = (y * w + x) * 4; let r = 0, g = 0, b = 0, n = 0;
+    for (let v = -R; v <= R; v++) for (let u = -R; u <= R; u++) {
+      const j = i + (v * w + u) * 4, e = Math.abs(s[j] - s[i]) + Math.abs(s[j + 1] - s[i + 1]) + Math.abs(s[j + 2] - s[i + 2]), k = e > 66 ? 0 : 1 - e / 66;
+      r += s[j] * k; g += s[j + 1] * k; b += s[j + 2] * k; n += k;
+    }
+    d[i] = r / n; d[i + 1] = g / n; d[i + 2] = b / n;
+  }
+}
+
+/** Skin becomes one clean painted colour, so the game's own light shapes the face; eyes, brows, lips and beard stay from the photo. */
+function paintSkin(d: Uint8ClampedArray, skin: number[], keep: number[][]) {
+  const lum = (r: number, g: number, b: number) => 0.3 * r + 0.59 * g + 0.11 * b, S = lum(skin[0], skin[1], skin[2]), st = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  for (let i = 0; i < d.length; i += 4) {
+    const L = Math.max(0.05, lum(d[i], d[i + 1], d[i + 2]) / S), far = Math.abs(d[i] / L - skin[0]) + Math.abs(d[i + 1] / L - skin[1]) + Math.abs(d[i + 2] / L - skin[2]);
+    const X = (i >> 2) % TEX, Y = Math.floor((i >> 2) / TEX); let safe = 1; for (const [x, y, a, b] of keep) safe = Math.min(safe, st(0.75, 1.25, Math.hypot((X - x) / a, (Y - y) / b)));
+    const k = safe * st(95, 25, far) * st(0.38, 0.72, L) * st(1.7, 1.25, L) * 0.78;
+    for (let q = 0; q < 3; q++) { const c = d[i + q] + (skin[q] - d[i + q]) * k; d[i + q] = c + (c - S * (L + (1 - L) * k)) * 0.12; } // and a little more colour
+  }
+}
+
+/** Find the face in a picture. Null when there is none. */
+export async function readFace(photo: HTMLCanvasElement): Promise<Face | null> {
+  const lm = (await getFinder()).detect(photo).faceLandmarks[0]; if (!lm) return null;
+  const W = photo.width, H = photo.height, P = lm.slice(0, N).map(p => [p.x * W, -p.y * H, -p.z * W]);
+  // turn the head straight: across the eyes is x, forehead to chin is y
+  const sub = (a: number[], b: number[]) => a.map((v, i) => v - b[i]), dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], unit = (a: number[]) => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
+  const ax = unit(sub(P[263], P[33])); let ay = sub(P[10], P[152]); const k = dot(ay, ax); ay = unit(ay.map((v, i) => v - k * ax[i]));
+  const az = [ax[1] * ay[2] - ax[2] * ay[1], ax[2] * ay[0] - ax[0] * ay[2], ax[0] * ay[1] - ax[1] * ay[0]], o = P[168];
+  const Q = P.map(p => { const d = sub(p, o); return [dot(d, ax), dot(d, ay), dot(d, az)]; });
+  // cut the face out of the photo, with some room round it
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const [x, y] of P) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, -y); y1 = Math.max(y1, -y); }
+  const side = Math.max(x1 - x0, y1 - y0) * 1.5, cx = (x0 + x1) / 2 - side / 2, cy = (y0 + y1) / 2 - side * 0.56;
+  const c = canvas(TEX), g = c.getContext('2d', { willReadFrequently: true })!; g.fillStyle = '#806050'; g.fillRect(0, 0, TEX, TEX); g.drawImage(photo, cx, cy, side, side, 0, 0, TEX, TEX);
+  const uv: number[] = []; for (const [x, y] of P) uv.push((x - cx) / side, (-y - cy) / side);
+  const im = g.getImageData(0, 0, TEX, TEX), d = im.data;
+  const mid = (at: [number, number][], rad: number) => { const ch: number[][] = [[], [], []]; for (const [u, v] of at) for (let y = -rad; y <= rad; y++) for (let x = -rad; x <= rad; x++) { const X = Math.round(u * TEX) + x, Y = Math.round(v * TEX) + y; if (X < 0 || Y < 0 || X >= TEX || Y >= TEX) continue; const i = (Y * TEX + X) * 4; for (let q = 0; q < 3; q++) ch[q].push(d[i + q]); } return ch.map(a => a.sort((p, q) => p - q)[a.length >> 1] ?? 128); };
+  const U = (i: number): [number, number] => [uv[i * 2], uv[i * 2 + 1]];
+  let skin = mid([50, 280, 205, 425, 151, 101, 330].map(U), 5);
+  const top = U(10), chin = U(152), up = (t: number): [number, number] => [top[0] + (top[0] - chin[0]) * t, top[1] + (top[1] - chin[1]) * t];
+  let hair = mid([up(0.12), up(0.16), up(0.2)], 6);
+  // rescue photos that are too dark or too bright; otherwise leave people the colour they are
+  const lum = 0.3 * skin[0] + 0.59 * skin[1] + 0.11 * skin[2], gain = lum < 80 ? Math.min(1.7, 80 / Math.max(20, lum)) : lum > 210 ? 210 / lum : 1;
+  if (gain !== 1) { for (let i = 0; i < d.length; i++) if (i % 4 < 3) d[i] *= gain; skin = skin.map(v => v * gain); hair = hair.map(v => v * gain); }
+  toy(im, TEX); toy(im, TEX); 
+  // eyes and mouth stay exactly as they are
+  const spot = (l: number, r: number, t: number, b: number, up: number): number[] => { const [A, B, C, D] = [l, r, t, b].map(U), w = Math.hypot(A[0] - B[0], A[1] - B[1]) * TEX; return [((A[0] + B[0]) / 2) * TEX, ((C[1] + D[1]) / 2) * TEX, w * 0.56, Math.max(w * up, Math.abs(C[1] - D[1]) * TEX * 0.62)]; };
+  paintSkin(d, skin, [spot(33, 133, 159, 145, 0.3), spot(362, 263, 386, 374, 0.3), spot(61, 291, 0, 17, 0.2)]); g.putImageData(im, 0, 0);
+  const near = Math.abs(hair[0] - skin[0]) + Math.abs(hair[1] - skin[1]) + Math.abs(hair[2] - skin[2]) < 50;
+  return { pts: Q.flat().map(v => Math.round((v / side) * 1e4) / 1e4), uv: uv.map(v => Math.round(v * 1e4) / 1e4), skin: hex(skin), hairColor: near ? '#2b1d1a' : hex(hair), hair: near ? 'none' : 'short', canvas: c };
+}
+
+export function saveFace(w: Who, f: Face) { try { localStorage.setItem(key(w), JSON.stringify({ ...f, canvas: f.canvas.toDataURL('image/jpeg', 0.88) })); } catch { /* storage full or private window: it lasts until the page closes */ } }
 export async function loadFace(w: Who): Promise<Face | null> {
-  const s = localStorage.getItem(key(w)); if (!s) return null;
-  try { const i = new Image(); i.src = s; await i.decode(); return makeFace(i); } catch { return null; }
+  try {
+    const f = JSON.parse(localStorage.getItem(key(w)) || 'null'); if (!f || f.pts?.length !== N * 3 || f.uv?.length !== N * 2) return null;
+    const i = new Image(); i.src = f.canvas; await i.decode(); const c = canvas(TEX); c.getContext('2d')!.drawImage(i, 0, 0); return { ...f, canvas: c };
+  } catch { return null; }
 }
 
-/** The "add your face" sheet. */
+// ---------------------------------------------------------------- the sheet
+interface Hooks { set(w: Who, f: Face | null): void; preview(f: Face | null, w: Who): void; close(): void }
 export class FaceSheet {
-  private who: Who = 'you'; private stream: MediaStream | null = null; private img: HTMLImageElement | HTMLCanvasElement | null = null; private x = 0; private y = 0; private zoom = 1; private open = false; private ask = 0;
-  private video: HTMLVideoElement; private cv: HTMLCanvasElement; private slider: HTMLInputElement; private file: HTMLInputElement;
-  constructor(private el: HTMLElement, private done: (w: Who, f: Face | null) => void, private close: () => void) {
+  private who: Who = 'you'; private stream: MediaStream | null = null; private face: Face | null = null; private open = false; private ask = 0; private busy = false;
+  private video: HTMLVideoElement; private file: HTMLInputElement;
+  constructor(private el: HTMLElement, private h: Hooks) {
     el.innerHTML = `<div class="card face"><h2>Add your face</h2>
       <div class="seg" id="who"><button data-w="you">You</button><button data-w="partner">Batting partner</button></div>
-      <div class="frame"><video playsinline muted></video><canvas width="512" height="512"></canvas><svg viewBox="0 0 100 100" aria-hidden="true"><path fill-rule="evenodd" fill="#3b1f3fa6" d="M0 0H100V100H0Z M10 50a40 46 0 1 0 80 0a40 46 0 1 0 -80 0Z"/><ellipse cx="50" cy="50" rx="40" ry="46" fill="none" stroke="#ffd23f" stroke-width="1.6" stroke-dasharray="4 2.500"/></svg></div>
+      <div class="frame"><video playsinline muted></video><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 14c17 0 27 12 27 32 0 22-13 41-27 41S23 68 23 46c0-20 10-32 27-32z" fill="none" stroke="#ffd23f" stroke-width="1.6" stroke-dasharray="4 2.500"/></svg></div>
       <p class="note" aria-live="polite"></p>
-      <label class="zoom">Size <input type="range" min="1" max="4" step="0.01" value="1"></label>
+      <div class="seg hair"><button data-h="short">Short hair</button><button data-h="long">Long</button><button data-h="none">No hair</button></div>
       <input type="file" accept="image/*" hidden>
       <button class="big" data-f="main"></button>
       <div class="two"><button class="big" data-f="pick">Choose a photo</button><button class="big" data-f="close">Back</button></div>
       <button class="plain" data-f="remove">Remove this face</button></div>`;
-    this.video = el.querySelector('video')!; this.cv = el.querySelector('canvas')!; this.slider = el.querySelector('[type=range]')!; this.file = el.querySelector('[type=file]')!;
+    this.video = el.querySelector('video')!; this.file = el.querySelector('[type=file]')!;
     el.addEventListener('click', e => {
-      const b = (e.target as HTMLElement).closest('button'); if (!b) return;
+      const b = (e.target as HTMLElement).closest('button'); if (!b || this.busy) return;
       if (b.dataset.w) { this.who = b.dataset.w as Who; void this.start(); }
+      if (b.dataset.h && this.face) { this.face = { ...this.face, hair: b.dataset.h as Hair }; this.h.preview(this.face, this.who); this.paint(); }
       const f = b.dataset.f;
-      if (f === 'main') { if (this.img) this.save(); else if (this.stream) this.snap(); else void this.start(true); }
+      if (f === 'main') { if (this.face) { saveFace(this.who, this.face); this.h.set(this.who, this.face); this.hide(); } else if (this.stream) this.snap(); else void this.start(true); }
       if (f === 'pick') this.file.click();
-      if (f === 'close') { if (this.img && this.stream === null && !this.fromFile) void this.start(); else this.hide(); }
-      if (f === 'remove') { localStorage.removeItem(key(this.who)); this.done(this.who, null); this.hide(); }
+      if (f === 'close') { if (this.face) void this.start(); else this.hide(); }
+      if (f === 'remove') { localStorage.removeItem(key(this.who)); this.h.set(this.who, null); this.hide(); }
     });
     this.file.addEventListener('change', async () => {
       const f = this.file.files?.[0]; this.file.value = ''; if (!f) return;
       const i = new Image(), u = URL.createObjectURL(f); i.src = u;
       try { await i.decode(); } catch { this.note('That file could not be opened. Try another photo.'); return; } finally { setTimeout(() => URL.revokeObjectURL(u), 1000); }
-      this.fromFile = true; this.edit(i);
+      const k = Math.min(1, 1280 / Math.max(i.naturalWidth, i.naturalHeight)), c = canvas(Math.round(i.naturalWidth * k), Math.round(i.naturalHeight * k)); c.getContext('2d')!.drawImage(i, 0, 0, c.width, c.height);
+      await this.find(c);
     });
-    this.slider.addEventListener('input', () => { this.zoom = +this.slider.value; this.draw(); });
-    // drag the photo; pinch works too
-    const p = new Map<number, [number, number]>(), cv = this.cv; let gap = 0;
-    cv.addEventListener('pointerdown', e => { p.set(e.pointerId, [e.clientX, e.clientY]); cv.setPointerCapture(e.pointerId); gap = 0; });
-    cv.addEventListener('pointermove', e => {
-      const a = p.get(e.pointerId); if (!a || !this.img) return;
-      if (p.size === 1) { const k = 512 / cv.clientWidth; this.x += (e.clientX - a[0]) * k; this.y += (e.clientY - a[1]) * k; }
-      p.set(e.pointerId, [e.clientX, e.clientY]);
-      if (p.size === 2) { const [m, n] = [...p.values()], d = Math.hypot(m[0] - n[0], m[1] - n[1]); if (gap) { this.zoom = Math.max(1, Math.min(4, (this.zoom * d) / gap)); this.slider.value = String(this.zoom); } gap = d; }
-      this.draw();
-    });
-    for (const t of ['pointerup', 'pointercancel'] as const) cv.addEventListener(t, e => { p.delete(e.pointerId); gap = 0; });
-    document.addEventListener('visibilitychange', () => { if (!this.open) return; if (document.hidden) this.stop(); else if (!this.img) void this.start(); });
+    document.addEventListener('visibilitychange', () => { if (!this.open || this.face || this.busy) return; if (document.hidden) this.stop(); else void this.start(); });
   }
-  private fromFile = false;
   private note(t: string) { this.el.querySelector('.note')!.textContent = t; }
   private paint() {
-    const live = !!this.stream && !this.img;
-    this.video.style.display = live ? '' : 'none'; this.cv.style.display = this.img ? '' : 'none';
-    (this.el.querySelector('.zoom') as HTMLElement).style.visibility = this.img ? '' : 'hidden';
-    this.el.querySelector('[data-f=main]')!.textContent = this.img ? 'Use this face' : live ? 'Take photo' : 'Open camera';
-    this.el.querySelector('[data-f=close]')!.textContent = this.img && !this.fromFile ? 'Retake' : 'Back';
-    (this.el.querySelector('[data-f=remove]') as HTMLElement).classList.toggle('hide', !localStorage.getItem(key(this.who)));
-    for (const b of this.el.querySelectorAll<HTMLElement>('[data-w]')) { b.classList.toggle('on', b.dataset.w === this.who); b.setAttribute('aria-pressed', String(b.dataset.w === this.who)); }
+    const q = (s: string) => this.el.querySelector(s) as HTMLElement, f = this.face;
+    this.el.classList.toggle('made', !!f); q('.hair').classList.toggle('hide', !f); q('.frame').classList.toggle('hide', !!f); this.video.style.visibility = this.stream ? '' : 'hidden';
+    q('h2').textContent = f ? 'Is this you?' : 'Add your face';
+    q('[data-f=main]').textContent = this.busy ? 'One moment…' : f ? 'Use this face' : this.stream ? 'Take photo' : 'Open camera'; q('[data-f=close]').textContent = f ? 'Try again' : 'Back';
+    q('[data-f=remove]').classList.toggle('hide', !!f || !localStorage.getItem(key(this.who)));
+    for (const b of this.el.querySelectorAll<HTMLElement>('[data-w],[data-h]')) { const on = b.dataset.w ? b.dataset.w === this.who : b.dataset.h === f?.hair; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   }
-  show() { this.open = true; this.who = 'you'; this.el.classList.remove('hide'); void this.start(); }
-  hide() { this.open = false; this.stop(); this.img = null; this.el.classList.add('hide'); this.close(); }
+  show() { this.open = true; this.who = 'you'; this.el.classList.remove('hide'); getFinder().catch(() => {}); void this.start(); }
+  hide() { this.open = false; this.stop(); this.face = null; this.h.preview(null, this.who); this.el.classList.add('hide'); this.h.close(); }
   private stop() { this.ask++; this.stream?.getTracks().forEach(t => t.stop()); this.stream = null; this.video.srcObject = null; }
   /** Your own face uses the front camera, a friend's the back one. */
-  private async start(retry = false) {
-    this.stop(); this.img = null; this.fromFile = false; this.note('Opening the camera…'); this.paint(); const me = this.ask;
+  private async start(retry = false, keep = '') {
+    this.stop(); this.face = null; this.h.preview(null, this.who); if (!keep) this.note('Opening the camera…'); this.paint(); const me = this.ask;
     try {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: this.who === 'you' ? 'user' : 'environment', width: { ideal: 960 }, height: { ideal: 960 } } });
+      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: this.who === 'you' ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 1280 } } });
       if (me !== this.ask) { s.getTracks().forEach(t => t.stop()); return; }
       this.stream = s; this.video.srcObject = s; this.video.classList.toggle('flip', s.getVideoTracks()[0].getSettings().facingMode !== 'environment'); await this.video.play();
-      this.note('Fill the oval from eyebrows to chin. Good light helps.');
-    } catch { if (me !== this.ask) return; this.note(retry ? 'The camera is blocked. Allow it in your browser settings, or choose a photo.' : 'No camera here. You can choose a photo instead.'); }
+      this.note(keep || 'Look straight at the camera, in good light. Move hair off your face.');
+    } catch { if (me !== this.ask) return; this.note(keep || (retry ? 'The camera is blocked. Allow it in your browser settings, or choose a photo.' : 'No camera here. You can choose a photo instead.')); }
     this.paint();
   }
   private snap() {
-    const v = this.video, n = Math.min(v.videoWidth, v.videoHeight); if (!n) return;
-    const c = canvas(512), g = c.getContext('2d')!; if (v.classList.contains('flip')) { g.translate(512, 0); g.scale(-1, 1); }
-    g.drawImage(v, (v.videoWidth - n) / 2, (v.videoHeight - n) / 2, n, n, 0, 0, 512, 512); this.stop(); this.edit(c);
+    const v = this.video; if (!v.videoWidth) return;
+    const c = canvas(v.videoWidth, v.videoHeight), g = c.getContext('2d')!; if (v.classList.contains('flip')) { g.translate(c.width, 0); g.scale(-1, 1); } g.drawImage(v, 0, 0); void this.find(c);
   }
-  private edit(i: HTMLImageElement | HTMLCanvasElement) { this.stop(); this.img = i; this.x = this.y = 0; this.zoom = 1; this.slider.value = '1'; this.note('Drag to move. Eyebrows near the top, chin at the bottom.'); this.paint(); this.draw(); }
-  private draw() {
-    const i = this.img; if (!i) return; const w = i instanceof HTMLImageElement ? i.naturalWidth : i.width, h = i instanceof HTMLImageElement ? i.naturalHeight : i.height;
-    const s = (512 / Math.min(w, h)) * this.zoom, W = w * s, H = h * s, mx = (W - 512) / 2, my = (H - 512) / 2; // always cover the square
-    this.x = Math.max(-mx, Math.min(mx, this.x)); this.y = Math.max(-my, Math.min(my, this.y));
-    this.cv.getContext('2d')!.drawImage(i, 256 - W / 2 + this.x, 256 - H / 2 + this.y, W, H);
-  }
-  private save() {
-    const c = canvas(); c.getContext('2d')!.drawImage(this.cv, 0, 0, SIZE, SIZE);
-    try { localStorage.setItem(key(this.who), c.toDataURL('image/jpeg', 0.86)); } catch { /* storage full or private window: it still works until the page closes */ }
-    this.done(this.who, makeFace(c)); this.hide();
+  private async find(c: HTMLCanvasElement) {
+    this.busy = true; this.video.pause(); this.note('Finding your face…'); this.paint(); await new Promise(r => setTimeout(r, 60)); // let the text show first
+    let f: Face | null = null, why = 'No face found. Look straight at the camera, or try another photo.';
+    try { f = await readFace(c); } catch (e) { console.warn(e); why = 'The face finder could not load. Check your connection and try again.'; }
+    this.busy = false; if (!this.open) return;
+    if (!f) return void this.start(false, why);
+    this.stop(); this.face = f; this.note('Pick the hair. In a match you also get the pot.'); this.h.preview(f, this.who); this.paint();
   }
 }

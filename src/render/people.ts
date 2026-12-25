@@ -1,22 +1,15 @@
 // The gang. Big wobbly heads, rubber-hose arms and legs (worked out each frame from where the hands and feet are).
 // The head is its own group with the face on the front, so a player's selfie can replace it later.
-import { BufferGeometry, CanvasTexture, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, SphereGeometry, SRGBColorSpace, Vector3, type Scene } from 'three';
+import { BufferGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SphereGeometry, Vector3, type Scene } from 'three';
 import { ball, box, cyl, merge, paint, pill, ring } from './geo';
 import { std } from './stage';
-import { OVAL, type Face } from '../face';
+import { curtainGeo, hairGeo, makeHead, type Head } from './head';
+import { rim } from './rim';
+import type { Face, Hair } from '../face';
 
 const UP = new Vector3(0, 1, 0), a1 = new Vector3(), a2 = new Vector3(), a3 = new Vector3(), a4 = new Vector3(), q = new Quaternion(), m = new Matrix4(), s1 = new Vector3(), col = new Color();
 export const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-
-/** A soft light round the outline, so everyone stands out from the background like a toy under a lamp. */
-export function rim<T extends MeshStandardMaterial>(mat: T): T {
-  mat.onBeforeCompile = s => {
-    s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      totalEmissiveRadiance += vec3(1.0, 0.72, 0.5) * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0) * 0.45;`);
-  };
-  return mat;
-}
 
 /** All limbs, hands and shoes of everybody: three draw calls. */
 export class Limbs {
@@ -63,23 +56,13 @@ export const CAST: Record<string, Look> = {
   didi: { skin: '#d79b6e', top: '#06d6a0', legs: '#5a4fcf', shoe: '#ffd23f', hair: '#4a2c22', style: 'pony' },
 };
 
-/** The front of the head, as a curved picture frame for a selfie. */
-const faceGeo = (() => {
-  const g = new PlaneGeometry(2, 2, 22, 22), p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv, R = 0.3325;
-  for (let i = 0; i < p.count; i++) {
-    const a = p.getX(i), b = p.getY(i), u = a * Math.sqrt(1 - (b * b) / 2), v = b * Math.sqrt(1 - (a * a) / 2); // square to disc
-    const x = u * 0.285, y = v * 0.275 - 0.045, z = Math.sqrt(R * R - x * x - y * y);
-    p.setXYZ(i, x, y * 0.97, z * 0.95); n.setXYZ(i, x / R, y / R, z / R); uv.setXY(i, 0.5 + u * OVAL.x, 0.5 + v * OVAL.y);
-  }
-  return g;
-})();
-
-/** `bare`: no drawn features, a photo goes there. */
-function headGeo(l: Look, bare = false): BufferGeometry {
-  const R = 0.33, p: BufferGeometry[] = [paint(ball(R, 32, 24), l.skin, { scale: [1, 0.97, 0.95] })];
+/** `own`: only the hair, hat or pot and the ears, for a player's own head. */
+function headGeo(l: Look, own: Head | null = null, hair: Hair = 'short'): BufferGeometry {
+  const R = 0.33, bare = !!own, p: BufferGeometry[] = own ? [] : [paint(ball(R, 32, 24), l.skin, { scale: [1, 0.97, 0.95] })];
   const cap = (c: string, th: number, k = 1.05, tilt = -0.35, y = 0.01) => p.push(paint(new SphereGeometry(R * k, 30, 14, 0, Math.PI * 2, 0, th), c, { at: [0, y, 0], rot: [tilt, 0, 0], scale: [1, 1, 0.97] }));
   for (const s of [-1, 1]) {
-    p.push(paint(ball(0.07, 12, 10), l.skin, { at: [s * 0.32, -0.01, 0], scale: [0.6, 1, 0.8] }));
+    const e = own?.ear ?? { x: 0.32, y: -0.01, z: 0 };
+    p.push(paint(ball(0.07, 14, 12), l.skin, { at: [s * e.x, e.y, e.z], scale: own ? [0.5, 1.25, 0.85] : [0.6, 1, 0.8], rot: [0, own ? s * -0.35 : 0, 0] }));
     if (bare) continue;
     p.push(paint(ball(0.088, 18, 14), '#ffffff', { at: [s * 0.122, 0.055, 0.248], scale: [1, 1.12, 0.62] }));
     p.push(paint(pill(0.017, 0.085), l.style === 'bald' && l.beard ? '#f3f0ea' : l.hair, { at: [s * 0.13, 0.19, 0.266], rot: [0, 0, Math.PI / 2 + s * 0.22] }));
@@ -90,13 +73,18 @@ function headGeo(l: Look, bare = false): BufferGeometry {
   if (l.tash && !bare) for (const s of [-1, 1]) p.push(paint(ball(0.07, 14, 10), l.hair, { at: [s * 0.062, -0.088, 0.318], scale: [1.3, 0.52, 0.55], rot: [0, s * 0.3, s * 0.3] }));
   if (l.beard && !bare) p.push(paint(ball(0.21, 18, 12), l.hair, { at: [0, -0.21, 0.13], scale: [1.05, 0.85, 0.85] }), ...[-1, 1].map(s => paint(ball(0.06, 10, 8), l.hair, { at: [s * 0.055, -0.092, 0.31], scale: [1.2, 0.5, 0.6] })));
   if (l.specs && !bare) for (const s of [-1, 1]) p.push(paint(ring(0.105, 0.014), '#3a2a24', { at: [s * 0.124, 0.05, 0.31] }), paint(box(0.012, 0.014, 0.28, 0.005, 1), '#3a2a24', { at: [s * 0.265, 0.06, 0.17], rot: [0, s * 0.35, 0] }));
-  if (l.style === 'bald') p.push(paint(new SphereGeometry(R * 1.03, 24, 6, Math.PI * 1.02, Math.PI * 0.96, 1.6, 0.42), l.hair, { scale: [1.01, 0.97, 0.97] }));
+  if (own && hair !== 'none') {
+    p.push(paint(hairGeo(own, l.style === 'pot' ? 0.022 : 0.05, hair === 'long'), l.hair));
+    if (hair === 'long') p.push(paint(curtainGeo(own), l.hair));
+  }
+  if (own && hair === 'none' && l.style !== 'pot') return merge(p);
+  if (l.style === 'bald' && !own) p.push(paint(new SphereGeometry(R * 1.03, 24, 6, Math.PI * 1.02, Math.PI * 0.96, 1.6, 0.42), l.hair, { scale: [1.01, 0.97, 0.97] }));
   if (l.style === 'short') { cap(l.hair, 1.42); p.push(paint(ball(0.17, 14, 10), l.hair, { at: [0.08, 0.27, 0.14], scale: [1.2, 0.55, 0.8] })); }
   if (l.style === 'bun') { cap(l.hair, 1.5, 1.05, -0.5); p.push(paint(ball(0.155, 16, 12), l.hair, { at: [0, 0.27, -0.24] }), paint(ring(0.1, 0.03), '#ff8fab', { at: [0, 0.2, -0.2], rot: [-0.8, 0, 0] })); }
   if (l.style === 'pony') { cap(l.hair, 1.5, 1.05, -0.45); for (let i = 0; i < 4; i++) p.push(paint(ball(0.11 - i * 0.016, 12, 10), l.hair, { at: [0, 0.12 - i * 0.12, -0.35 - 0.05 * Math.sin(i)] })); }
   if (l.style === 'cap') { cap(l.hair, 1.6, 1.03, -0.5); cap(l.cap!, 1.35, 1.09, -0.12, 0.02); p.push(paint(cyl(0.2, 0.22, 0.03, 24), l.cap!, { at: [0, 0.125, 0.33], scale: [1, 1, 0.75], rot: [0.12, 0, 0] }), paint(ball(0.03, 8, 6), '#fff', { at: [0, 0.385, 0.03] })); }
   if (l.style === 'pot') { // a cooking pot, handles and all: the terrace's official helmet
-    cap(l.hair, 1.62, 1.03, -0.5);
+    if (!own) cap(l.hair, 1.62, 1.03, -0.5);
     const M = '#cfd8e3', D = '#aab6c5';
     p.push(paint(cyl(0.3, 0.365, 0.27, 30), M, { at: [0, 0.25, -0.02], rot: [-0.13, 0, 0] }), paint(ring(0.365, 0.024), D, { at: [0, 0.12, 0], rot: [Math.PI / 2 - 0.13, 0, 0] }), paint(ring(0.297, 0.02), M, { at: [0, 0.38, -0.036], rot: [Math.PI / 2 - 0.13, 0, 0] }));
     for (const s of [-1, 1]) p.push(paint(ring(0.07, 0.02, Math.PI), '#3a3a44', { at: [s * 0.35, 0.24, -0.02], rot: [0, 0, s > 0 ? -Math.PI / 2 : Math.PI / 2] }));
@@ -121,7 +109,7 @@ export type Anim = 'idle' | 'ready' | 'run' | 'bowl' | 'pick' | 'throw' | 'catch
 const shared = rim(std({ roughness: 0.55 }));
 
 export class Actor {
-  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private photo: Mesh | null = null; private face: Face | null = null; l: Look;
+  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private own: Head | null = null; private hat = true; private lift2 = 0; private blinkAt = 2; private face: Face | null = null; l: Look;
   pos = new Vector3(); yaw = 0; anim: Anim = 'idle'; t = 0;
   /** what the eyes and head follow */
   look = new Vector3(0, 1, -8);
@@ -138,13 +126,21 @@ export class Actor {
     this.body.castShadow = h.castShadow = true; this.head.add(h, this.pupils); this.root.add(this.body, this.head); scene.add(this.root);
   }
   place(x: number, z: number, yaw: number) { this.pos.set(x, 0, z); this.last.copy(this.pos); this.yaw = yaw; this.vel.set(0, 0, 0); }
-  /** Wear somebody's selfie (null: back to the cartoon face). */
-  setFace(f: Face | null) {
-    if (f === this.face) return; this.face = f; const b = this.base;
-    this.l = f ? { ...b, skin: f.skin, sleeve: b.sleeve === b.skin ? f.skin : b.sleeve } : b;
-    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, !!f); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
-    if (this.photo) { const m = this.photo.material as MeshStandardMaterial; m.map?.dispose(); m.dispose(); this.head.remove(this.photo); this.photo = null; }
-    if (f) { const t = new CanvasTexture(f.canvas); t.colorSpace = SRGBColorSpace; t.anisotropy = 4; this.photo = new Mesh(faceGeo, rim(new MeshStandardMaterial({ map: t, roughness: 0.55 }))); this.head.add(this.photo); }
+  /** Wear somebody's own head (null: back to the cartoon one). Without `hat` you see their hair instead of the pot. */
+  setFace(f: Face | null, hat = true) {
+    if (f === this.face && hat === this.hat) return; this.face = f; this.hat = hat; const b = this.base;
+    if (this.own) { const m = this.own.mesh.material as MeshStandardMaterial; m.map?.dispose(); m.dispose(); this.own.mesh.geometry.dispose(); this.head.remove(this.own.mesh); this.own = null; }
+    if (f) { this.own = makeHead(f); this.head.add(this.own.mesh); }
+    this.l = f ? { ...b, skin: f.skin, hair: f.hairColor, style: b.style === 'pot' && hat ? 'pot' : 'bald', sleeve: b.sleeve === b.skin ? f.skin : b.sleeve } : b;
+    this.lift2 = this.own ? Math.max(0, -0.3 - this.own.chin) * 0.85 : 0; // room for the chin above the shoulders
+    this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, this.own, f?.hair); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
+  }
+  /** Smile, sulk and blink. */
+  private act(dt: number) {
+    const w = this.own?.mesh.morphTargetInfluences; if (!w) return;
+    const joy = this.anim === 'dance' || this.anim === 'catch', sad = this.anim === 'sad' || this.anim === 'fall';
+    w[0] = damp(w[0], joy ? 1 : 0.15, 9, dt); w[1] = damp(w[1], sad ? 1 : 0, 7, dt);
+    this.blinkAt -= dt; if (this.blinkAt < 0) this.blinkAt = 1.6 + Math.random() * 3; w[2] = Math.max(0, 1 - Math.abs(this.blinkAt - 0.09) / 0.08);
   }
   play(a: Anim) { if (a !== this.anim) { this.anim = a; this.t = 0; } }
 
@@ -193,12 +189,13 @@ export class Actor {
     this.bvx += (-this.bx * 190 - this.bvx * 7 - Math.max(-60, Math.min(60, fz)) * 0.35) * h; this.bvz += (-this.bz * 190 - this.bvz * 7 + Math.max(-60, Math.min(60, fx)) * 0.35) * h;
     this.bx = Math.max(-0.6, Math.min(0.6, this.bx + this.bvx * h)); this.bz = Math.max(-0.6, Math.min(0.6, this.bz + this.bvz * h));
     const neck = 0.72;
-    this.head.position.set(-Math.sin(this.roll) * neck, this.hip + Math.cos(this.pitch) * neck + 0.02, Math.sin(this.pitch) * neck * 0.9);
+    this.head.position.set(-Math.sin(this.roll) * neck, this.hip + Math.cos(this.pitch) * neck + 0.02 + this.lift2, Math.sin(this.pitch) * neck * 0.9);
     const dx = this.look.x - this.pos.x, dz = this.look.z - this.pos.z, dy = this.look.y - 1.25, want = tip ? 0 : wrap(Math.atan2(dx, dz) - yaw), ty = Math.max(-1.45, Math.min(1.45, want)), tx = Math.max(-0.5, Math.min(0.5, -Math.atan2(dy, Math.hypot(dx, dz) + 0.5)));
     this.head.rotation.set(damp(this.head.rotation.x - this.bx, tx, 12, dt) + this.bx, damp(this.head.rotation.y, ty, 12, dt), this.roll * 0.6 + this.bz, 'YXZ');
     this.pupils.position.set(Math.max(-0.035, Math.min(0.035, (want - ty) * 0.1 + (ty - this.head.rotation.y) * 0.12)), Math.max(-0.03, Math.min(0.03, -tx * 0.05)), 0);
     this.root.updateMatrixWorld(true);
 
+    this.act(dt);
     // limbs
     const W = this.root.matrixWorld, fwd = new Vector3(s, 0, c), back = new Vector3(-s, -0.35, -c), skin = l.skin, sl = l.sleeve ?? l.top, glove = l.glove ?? skin;
     for (const sd of [1, -1]) {

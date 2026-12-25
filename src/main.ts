@@ -25,7 +25,7 @@ const ui = new Ui($('ui'), {
   resume() { if (!m) return; m.resume(); ui.screen('game'); ui.score(m); ready(); },
 });
 
-const faces = new FaceSheet($('face'), (w, f) => { view.faces[w] = f; }, () => ui.show('menu', true));
+const faces = new FaceSheet($('face'), { set(w, f) { view.faces[w] = f; }, preview(f) { view.trying = f; }, close() { ui.show('menu', true); } });
 for (const w of ['you', 'partner'] as const) void loadFace(w).then(f => { if (f) view.faces[w] = f; });
 
 /** Hints for the ball that is about to be bowled. */
