@@ -1,5 +1,5 @@
 // A person's own head: the real shape of their face in front, a round skull behind, joined without a seam.
-import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Mesh, MeshStandardMaterial, RepeatWrapping, SRGBColorSpace } from 'three';
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Mesh, MeshStandardMaterial, RepeatWrapping, SRGBColorSpace, Vector3 } from 'three';
 import { RIM, type Face } from '../face';
 import TRI from '../facemesh.json';
 import { rim } from './rim';
@@ -90,6 +90,13 @@ export function hairMat(color: string): MeshStandardMaterial {
   }, 0.2);
 }
 
+/** The first soft fold above each eye, column by column with LIDS, and the smooth skin above that. */
+const CREASE = [[247, 30, 29, 27, 28, 56, 190], [467, 260, 259, 257, 258, 286, 414]], ABOVE = [[113, 225, 224, 223, 222, 221, 189], [342, 445, 444, 443, 442, 441, 413]], CORNERS = [[33, 133], [263, 362]];
+/** The inside edges of the lips, corner to corner. */
+const UPPER = [191, 80, 81, 82, 13, 312, 311, 310, 415], LOWER = [95, 88, 178, 87, 14, 317, 402, 318, 324];
+/** What the face is doing; each 0 to 1, in the order of the morph targets. */
+export const MOOD = { smile: 0, sulk: 1, shutA: 2, shutB: 3, brows: 4, open: 5 } as const;
+
 export function makeHead(f: Face): Head {
   const p = f.pts, P = Array.from({ length: N }, (_, i) => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
   // size it to the gang's heads: a big face, a little shorter than life, middle on the middle
@@ -115,6 +122,18 @@ export function makeHead(f: Face): Head {
   const idx = [...TRI], surf = skull(V);
   for (let r = 1; r <= RINGS; r++) for (let j = 0; j < M; j++) { pos.push(...surf(j, r / (RINGS + 1))); uv.push(0, 0); mix.push(0); wet.push(0); const c = col(j).lerp(sk, sm(0, 0.5, r / RINGS)); tone.push(c.r, c.g, c.b); }
   const pole = pos.length / 3; pos.push(0, 0, -0.325); uv.push(0, 0); mix.push(0); wet.push(0); tone.push(sk.r, sk.g, sk.b);
+  // the eyeballs and the inside of the mouth get their own corners, so lids and lips can be coloured apart from what they cover
+  const twin = new Map<number, number>(), lid: number[] = [], inside: number[] = [];
+  for (const set of [new Set([...LIDS[0].flat(), ...CORNERS[0]]), new Set([...LIDS[1].flat(), ...CORNERS[1]]), new Set([...UPPER, ...LOWER, 78, 308])]) for (let i = 0; i < TRI.length; i += 3) {
+    const c = [TRI[i], TRI[i + 1], TRI[i + 2]]; if (!c.every(k => set.has(k))) continue;
+    c.forEach((k, q) => { let t = twin.get(k); if (t === undefined) { t = pos.length / 3; twin.set(k, t); pos.push(...V[k]); uv.push(uv[k * 2], uv[k * 2 + 1]); mix.push(1); wet.push(1); tone.push(sk.r, sk.g, sk.b); } idx[i + q] = t; });
+  }
+  for (let i = 0; i < pos.length / 3; i++) { lid.push(uv[i * 2], uv[i * 2 + 1], 0, 0); inside.push(0); }
+  LIDS.forEach(([u], e) => { // a closed lid takes its colour from the skin above the eye
+    const from = (k: number) => [0, 1].map(q => uv[CREASE[e][k] * 2 + q] * 0.45 + uv[ABOVE[e][k] * 2 + q] * 0.55), put = (i: number, k: number, w: number) => { const [a, b] = from(k); lid.splice(i * 4, 4, a, b, e ? 0 : w, e ? w : 0); };
+    u.forEach((i, k) => { put(i, k, 1); put(CREASE[e][k], k, 0); }); put(CORNERS[e][0], 0, 1); put(CORNERS[e][1], 6, 1);
+  });
+  for (const i of LOWER) inside[twin.get(i)!] = 1; for (const i of [78, 308]) inside[twin.get(i)!] = 0.5;
   const at = (r: number, j: number) => (r === 0 ? RIM[j % M] : N + (r - 1) * M + (j % M));
   // which way round the outline runs, so the back faces outwards like the front
   let same = false; for (let i = 0; i < TRI.length; i += 3) for (let k = 0; k < 3; k++) if (TRI[i + k] === RIM[0] && TRI[i + ((k + 1) % 3)] === RIM[1]) same = true;
@@ -125,23 +144,54 @@ export function makeHead(f: Face): Head {
   let front = 0; for (let i = 0; i < TRI.length; i += 3) { const [a, b, c] = [TRI[i], TRI[i + 1], TRI[i + 2]].map(k => V[k]); front += (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); }
   if (front < 0) for (let i = 0; i < idx.length; i += 3) [idx[i], idx[i + 1]] = [idx[i + 1], idx[i]];
 
-  const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aMix', new BufferAttribute(new Float32Array(mix), 1)); g.setAttribute('aTone', new BufferAttribute(new Float32Array(tone), 3)); g.setAttribute('aWet', new BufferAttribute(new Float32Array(wet), 1)); g.setIndex(idx); g.computeVertexNormals();
-  // expressions: smile, sulk, blink
-  const shape = (fn: (i: number, v: number[]) => number[]) => { const a = new Float32Array(pos.length); V.forEach((v, i) => a.set(fn(i, v), i * 3)); return new BufferAttribute(a, 3); };
+  const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2)); g.setAttribute('aMix', new BufferAttribute(new Float32Array(mix), 1)); g.setAttribute('aTone', new BufferAttribute(new Float32Array(tone), 3)); g.setAttribute('aWet', new BufferAttribute(new Float32Array(wet), 1)); g.setAttribute('aLid', new BufferAttribute(new Float32Array(lid), 4)); g.setAttribute('aIn', new BufferAttribute(new Float32Array(inside), 1)); g.setIndex(idx); g.computeVertexNormals();
+  // expressions, in the order of Mood
+  const shape = (fn: (i: number, v: number[]) => number[]) => {
+    const a = new Float32Array(pos.length); V.forEach((v, i) => a.set(fn(i, v), i * 3));
+    // the jaw takes the underside of the chin along; the doubled eyes and mouth follow their originals
+    for (let r = 1; r <= RINGS; r++) for (let j = 0; j < M; j++) for (let k = 0; k < 3; k++) a[at(r, j) * 3 + k] = a[RIM[j] * 3 + k] * (1 - r / (RINGS + 1)) ** 2;
+    for (const [from, to] of twin) for (let k = 0; k < 3; k++) a[to * 3 + k] = a[from * 3 + k];
+    return new BufferAttribute(a, 3);
+  };
   const mouth = (up: number, out: number) => shape((_, v) => { let y = 0, x = 0, z = 0; for (const c of [61, 291]) { const e = V[c], w = Math.exp(-((v[0] - e[0]) ** 2 + (v[1] - e[1]) ** 2) / 0.0035), s = Math.sign(e[0]); y += up * w; x += out * s * w; z -= out * 0.5 * w; } return [x, y, z]; });
-  const blink = shape(i => { for (const [u, l] of LIDS) { const k = u.indexOf(i); if (k >= 0) { const a = V[i], b = V[l[k]]; return [(b[0] - a[0]) * 0.94, (b[1] - a[1]) * 0.94, (b[2] - a[2]) * 0.94 + 0.004]; } } return [0, 0, 0]; });
-  g.morphAttributes.position = [mouth(0.026, 0.014), mouth(-0.03, -0.004), blink]; g.morphTargetsRelative = true;
+  // the upper lid comes all the way down, the skin above it follows a little and the lower lid rises to meet it
+  const shut = (e: number) => shape(i => {
+    const [u, l] = LIDS[e]; let k = u.indexOf(i); const d = (n: number) => { const a = V[u[n]], b = V[l[n]]; return [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; };
+    if (k >= 0) { const g = d(k); return [g[0] * 0.86, g[1] * 0.86, g[2] * 0.86 + 0.007]; }
+    if ((k = l.indexOf(i)) >= 0) { const g = d(k); return [g[0] * -0.13, g[1] * -0.13, g[2] * -0.13 + 0.004]; }
+    if ((k = CREASE[e].indexOf(i)) >= 0) { const g = d(k); return [0, g[1] * 0.3, 0.005]; }
+    return [0, 0, 0];
+  });
+  const brows = shape((_, v) => { let y = 0; for (const [c, d] of [[105, 107], [334, 336]]) y += 0.024 * Math.exp(-((v[0] - (V[c][0] + V[d][0]) / 2) ** 2 / 0.016 + (v[1] - V[c][1]) ** 2 / 0.0016)); return [0, y, 0]; });
+  const lip = V[14], wide = Math.abs(V[308][0] - V[78][0]) / 2, chin = V[152][1];
+  const open = shape((i, v) => {
+    const dx = (v[0] - lip[0]) / wide; if (UPPER.includes(i)) return [0, 0, 0];
+    if (LOWER.includes(i)) return [0, -0.062 * Math.max(0, 1 - dx * dx) ** 0.6, -0.006];
+    const c = UPPER.reduce((a, _, k) => (Math.abs(V[UPPER[k]][0] - v[0]) < Math.abs(V[UPPER[a]][0] - v[0]) ? k : a), 0), mid = (V[UPPER[c]][1] + V[LOWER[c]][1]) / 2;
+    const w = sm(0, 0.014, mid - v[1]) * Math.exp(-dx * dx * 0.9) * (1 - 0.5 * sm(lip[1], chin, v[1])); return [0, -0.062 * w, -0.008 * w];
+  });
+  g.morphAttributes.position = [mouth(0.026, 0.014), mouth(-0.03, -0.004), shut(0), shut(1), brows, open]; g.morphTargetsRelative = true;
 
   const t = new CanvasTexture(f.canvas); t.colorSpace = SRGBColorSpace; t.anisotropy = 8;
+  const live = { value: new Vector3() }; // left lid, right lid, mouth
   const mat = rim(new MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 0.9, roughness: 0.58 }), s => {
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aMix, aWet; attribute vec3 aTone; varying float vMix, vWet; varying vec3 vTone;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vMix = aMix; vWet = aWet; vTone = aTone;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vMix, vWet; varying vec3 vTone;').replace('#include <map_fragment>', `
+    s.uniforms.uLive = live;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aMix, aWet, aIn; attribute vec3 aTone; attribute vec4 aLid; varying float vMix, vWet, vIn; varying vec3 vTone; varying vec4 vLid;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vMix = aMix; vWet = aWet; vTone = aTone; vLid = aLid; vIn = aIn;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vMix, vWet, vIn; varying vec3 vTone; varying vec4 vLid; uniform vec3 uLive;').replace('#include <map_fragment>', `
       // a little cooler than the evening sun, so skin keeps its own colour
-      diffuseColor.rgb = mix(vTone, texture2D(map, vMapUv).rgb, smoothstep(0.0, 1.0, vMix)) * vec3(0.95, 1.0, 1.1);`)
+      vec3 photo = texture2D(map, vMapUv).rgb;
+      float lidW = vLid.z + vLid.w, lidK = dot(vLid.zw, uLive.xy);
+      vec3 lidC = textureLod(map, vLid.xy, 3.0).rgb * mix(0.94, 0.8, lidW); lidC = mix(lidC, vec3(0.035, 0.02, 0.015), smoothstep(0.8, 0.93, lidW)); // lashes along the edge
+      photo = mix(photo, lidC, smoothstep(0.0, 0.3, lidW) * smoothstep(0.1, 0.6, lidK / max(lidW, 0.001)));
+      // an open mouth: teeth at the top, dark inside, tongue at the bottom
+      vec3 gob = mix(vec3(0.78, 0.72, 0.64), vec3(0.09, 0.012, 0.015), smoothstep(0.24, 0.31, vIn)); gob = mix(gob, vec3(0.5, 0.11, 0.11), smoothstep(0.62, 0.8, vIn));
+      photo = mix(photo, gob, smoothstep(0.0, 0.05, vIn) * smoothstep(0.15, 0.5, uLive.z));
+      diffuseColor.rgb = mix(vTone, photo, smoothstep(0.0, 1.0, vMix)) * vec3(0.95, 1.0, 1.1);`)
       .replace('#include <normal_fragment_maps>', 'vec3 plain = normal;\n#include <normal_fragment_maps>\n normal = normalize(mix(plain, normal, smoothstep(0.4, 1.0, vMix)));')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.16, vWet * 0.8);');
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.16, vWet * 0.8 * (1.0 - clamp(lidK, 0.0, 1.0)));');
   }, 0.16);
   const mesh = new Mesh(g, mat); mesh.castShadow = true;
+  const mood = mesh.morphTargetInfluences!; mesh.onBeforeRender = () => { live.value.set(mood[MOOD.shutA], mood[MOOD.shutB], mood[MOOD.open]); };
   let low = 9; for (const v of V) low = Math.min(low, v[1]);
   const e = V[RIM[8]]; return { mesh, surf, ear: { x: Math.abs(e[0]) + 0.012, y: V[4][1] + 0.075, z: e[2] - 0.045 }, chin: low };
 }

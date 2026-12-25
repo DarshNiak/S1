@@ -3,7 +3,7 @@
 import { BufferGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SphereGeometry, Vector3, type Scene } from 'three';
 import { ball, box, cyl, merge, paint, pill, ring } from './geo';
 import { std } from './stage';
-import { curtainGeo, hairGeo, hairMat, makeHead, type Head } from './head';
+import { MOOD, curtainGeo, hairGeo, hairMat, makeHead, type Head } from './head';
 import { rim } from './rim';
 import type { Face } from '../face';
 
@@ -110,7 +110,7 @@ export type Anim = 'idle' | 'ready' | 'run' | 'bowl' | 'pick' | 'throw' | 'catch
 const shared = rim(std({ roughness: 0.55 }));
 
 export class Actor {
-  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private own: Head | null = null; private hair: Mesh[] = []; private hat = true; private lift2 = 0; private blinkAt = 2; private face: Face | null = null; l: Look;
+  readonly root = new Group(); private body: Mesh; private head = new Group(); private skull: Mesh; private pupils: Mesh; private own: Head | null = null; private hair: Mesh[] = []; private hat = true; private lift2 = 0; private blinkAt = 0.8 + Math.random() * 2; private blinkT = 0; private wink = false; private cheer = true; private face: Face | null = null; l: Look;
   pos = new Vector3(); yaw = 0; anim: Anim = 'idle'; t = 0;
   /** what the eyes and head follow */
   look = new Vector3(0, 1, -8);
@@ -140,12 +140,20 @@ export class Actor {
     this.lift2 = this.own ? Math.max(0, -0.3 - this.own.chin) * 0.85 : 0; // room for the chin above the shoulders
     this.skull.geometry.dispose(); this.skull.geometry = headGeo(this.l, this.own, f?.hair !== 'long'); this.body.geometry.dispose(); this.body.geometry = bodyGeo(this.l); this.pupils.visible = !f;
   }
-  /** Smile, sulk and blink. */
-  private act(dt: number) {
+  /** Blink, wink, laugh, sulk, raise an eyebrow. */
+  private act(dt: number, time: number) {
+    const joy = this.anim === 'dance' || (this.anim === 'catch' && this.t > 0.5), fall = this.anim === 'fall', sad = this.anim === 'sad' || fall;
+    // a blink: quickly shut, a moment closed, slowly open; now and then two in a row, and a wink when things go well
+    if (!joy) this.cheer = true; else if (this.cheer && this.t < 0.6) { this.blinkT = Math.max(0.3, this.blinkT); this.blinkAt = this.blinkT + 0.7 - this.t; } // every celebration gets its wink
+    this.blinkT += dt; if (this.blinkT > this.blinkAt) { this.blinkT = 0; this.wink = joy && (this.cheer || Math.random() < 0.4); if (joy) this.cheer = false; this.blinkAt = this.wink ? 1.6 : Math.random() < 0.2 ? 0.34 : 1.6 + Math.random() * 2.4; }
+    const b = this.blinkT, long = this.wink ? 0.4 : 0.06, shut = b < 0.08 ? b / 0.08 : b < 0.08 + long ? 1 : Math.max(0, 1 - (b - 0.08 - long) / 0.15), ease = shut * shut * (3 - 2 * shut);
+    this.pupils.scale.y = 1 - 0.88 * ease; this.pupils.position.y += 0.055 * 0.88 * ease;
     const w = this.own?.mesh.morphTargetInfluences; if (!w) return;
-    const joy = this.anim === 'dance' || this.anim === 'catch', sad = this.anim === 'sad' || this.anim === 'fall';
-    w[0] = damp(w[0], joy ? 1 : 0.15, 9, dt); w[1] = damp(w[1], sad ? 1 : 0, 7, dt);
-    this.blinkAt -= dt; if (this.blinkAt < 0) this.blinkAt = 1.6 + Math.random() * 3; w[2] = Math.max(0, 1 - Math.abs(this.blinkAt - 0.09) / 0.08);
+    const T = time + this.ph, idle = Math.max(0, Math.sin(T * 0.7)) ** 6, to = (i: number, v: number, k: number) => { w[i] = damp(w[i], v, k, dt); };
+    to(MOOD.smile, joy ? 1 : sad ? 0 : 0.12 + 0.35 * Math.max(0, Math.sin(T * 0.5)), 8); to(MOOD.sulk, this.anim === 'sad' ? 1 : 0, 7);
+    to(MOOD.brows, joy ? 0.7 : sad ? 1 : this.anim === 'bat' || this.anim === 'ready' ? 0.15 : idle, 10);
+    to(MOOD.open, joy ? 0.6 + 0.35 * Math.sin(T * 13) : fall ? 1 : this.anim === 'sad' && this.t < 0.9 ? 0.8 : 0, 18);
+    w[MOOD.shutA] = ease; w[MOOD.shutB] = this.wink ? 0 : ease;
   }
   play(a: Anim) { if (a !== this.anim) { this.anim = a; this.t = 0; } }
 
@@ -200,7 +208,7 @@ export class Actor {
     this.pupils.position.set(Math.max(-0.035, Math.min(0.035, (want - ty) * 0.1 + (ty - this.head.rotation.y) * 0.12)), Math.max(-0.03, Math.min(0.03, -tx * 0.05)), 0);
     this.root.updateMatrixWorld(true);
 
-    this.act(dt);
+    this.act(dt, time);
     // limbs
     const W = this.root.matrixWorld, fwd = new Vector3(s, 0, c), back = new Vector3(-s, -0.35, -c), skin = l.skin, sl = l.sleeve ?? l.top, glove = l.glove ?? skin;
     for (const sd of [1, -1]) {
