@@ -82,11 +82,21 @@ export async function readFace(photo: HTMLCanvasElement): Promise<Face | null> {
   return { pts: Q.flat().map(v => Math.round((v / side) * 1e4) / 1e4), uv: uv.map(v => Math.round(v * 1e4) / 1e4), skin: hex(skin), hairColor: near ? '#2b1d1a' : hex(hair), hair: near ? 'none' : 'short', edge, canvas: c };
 }
 
-export function saveFace(w: Who, f: Face) { try { localStorage.setItem(key(w), JSON.stringify({ ...f, canvas: f.canvas.toDataURL('image/jpeg', 0.88) })); } catch { /* storage full or private window: it lasts until the page closes */ } }
+// Kept in IndexedDB: localStorage is small and shared with every other game on the same site, and when it was full
+// a new face was silently lost and the old one came back.
+const have = new Set<Who>(), db = () => new Promise<IDBDatabase>((ok, no) => { const r = indexedDB.open('rooftop-sixer', 1); r.onupgradeneeded = () => r.result.createObjectStore('faces'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+async function store<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const d = await db(); try { return await new Promise<T>((ok, no) => { const t = d.transaction('faces', mode), r = f(t.objectStore('faces')); t.oncomplete = () => ok(r.result); t.onabort = t.onerror = () => no(t.error); }); } finally { d.close(); }
+}
+let turn: Promise<unknown> = Promise.resolve(); // one after the other, so the newest face always wins
+export function saveFace(w: Who, f: Face | null) {
+  localStorage.removeItem(key(w)); if (f) have.add(w); else have.delete(w); const o = f && { ...f, canvas: f.canvas.toDataURL('image/jpeg', 0.88) };
+  return (turn = turn.then(() => store<unknown>('readwrite', s => (o ? s.put(o, w) : s.delete(w)) as IDBRequest<unknown>)).catch(() => { try { if (o) localStorage.setItem(key(w), JSON.stringify(o)); } catch { /* private window: it lasts until the page closes */ } }));
+}
 export async function loadFace(w: Who): Promise<Face | null> {
   try {
-    const f = JSON.parse(localStorage.getItem(key(w)) || 'null'); if (!f || f.pts?.length !== N * 3 || f.uv?.length !== N * 2) return null;
-    const i = new Image(); i.src = f.canvas; await i.decode(); const c = canvas(i.naturalWidth); c.getContext('2d')!.drawImage(i, 0, 0); return { ...f, canvas: c };
+    const f: any = (await store<unknown>('readonly', s => s.get(w)).catch(() => null)) ?? JSON.parse(localStorage.getItem(key(w)) || 'null'); if (!f || f.pts?.length !== N * 3 || f.uv?.length !== N * 2) return null;
+    const i = new Image(); i.src = f.canvas; await i.decode(); const c = canvas(i.naturalWidth); c.getContext('2d')!.drawImage(i, 0, 0); have.add(w); return { ...f, canvas: c };
   } catch { return null; }
 }
 
@@ -129,10 +139,10 @@ export class FaceSheet {
       if (b.dataset.w) { this.who = b.dataset.w as Who; void this.start(); }
       if (b.dataset.h && this.face) { this.face = { ...this.face, hair: b.dataset.h as Hair }; this.h.preview(this.face, this.who); this.paint(); }
       const f = b.dataset.f;
-      if (f === 'main') { if (this.face) { saveFace(this.who, this.face); this.h.set(this.who, this.face); this.hide(); } else if (this.stream) this.snap(); else void this.start(true); }
+      if (f === 'main') { if (this.face) { void saveFace(this.who, this.face); this.h.set(this.who, this.face); this.hide(); } else if (this.stream) void this.snap(); else void this.start(true); }
       if (f === 'pick') this.file.click();
       if (f === 'close') { if (this.face) void this.start(); else this.hide(); }
-      if (f === 'remove') { localStorage.removeItem(key(this.who)); this.h.set(this.who, null); this.hide(); }
+      if (f === 'remove') { void saveFace(this.who, null); this.h.set(this.who, null); this.hide(); }
     });
     this.file.addEventListener('change', async () => {
       const f = this.file.files?.[0]; this.file.value = ''; if (!f) return;
@@ -149,7 +159,7 @@ export class FaceSheet {
     this.el.classList.toggle('made', !!f); q('.hair').classList.toggle('hide', !f); q('.frame').classList.toggle('hide', !!f); this.video.style.visibility = this.stream ? '' : 'hidden';
     q('h2').textContent = f ? 'Is this you?' : 'Add your face';
     q('[data-f=main]').textContent = this.busy ? 'One moment…' : f ? 'Use this face' : this.stream ? 'Take photo' : 'Open camera'; q('[data-f=close]').textContent = f ? 'Try again' : 'Back';
-    q('[data-f=remove]').classList.toggle('hide', !!f || !localStorage.getItem(key(this.who)));
+    q('[data-f=remove]').classList.toggle('hide', !!f || !have.has(this.who));
     for (const b of this.el.querySelectorAll<HTMLElement>('[data-w],[data-h]')) { const on = b.dataset.w ? b.dataset.w === this.who : b.dataset.h === f?.hair; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   }
   /** `alone`: in a room everybody adds their own face, so no partner */
@@ -162,13 +172,17 @@ export class FaceSheet {
     try {
       const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: this.who === 'you' ? 'user' : 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } } });
       if (me !== this.ask) { s.getTracks().forEach(t => t.stop()); return; }
+      // a new video element every time: some phones keep showing the last picture of the old one
+      const v = document.createElement('video'); v.playsInline = v.muted = true; v.setAttribute('playsinline', ''); this.video.replaceWith(v); this.video = v;
       this.stream = s; this.video.srcObject = s; this.video.classList.toggle('flip', s.getVideoTracks()[0].getSettings().facingMode !== 'environment'); await this.video.play();
       this.note(keep || 'Look straight at the camera, in good light. Move hair off your face.');
     } catch { if (me !== this.ask) return; this.note(keep || (retry ? 'The camera is blocked. Allow it in your browser settings, or choose a photo.' : 'No camera here. You can choose a photo instead.')); }
     this.paint();
   }
-  private snap() {
-    const v = this.video; if (!v.videoWidth) return;
+  private async snap() {
+    const v = this.video; if (!v.videoWidth || this.busy) return; this.busy = true;
+    await Promise.race([new Promise<void>(r => (v.requestVideoFrameCallback ? v.requestVideoFrameCallback(() => r()) : r())), new Promise(r => setTimeout(r, 400))]); // a picture from now, not from before
+    this.busy = false; if (v !== this.video || !this.open) return;
     const c = canvas(v.videoWidth, v.videoHeight), g = c.getContext('2d')!; if (v.classList.contains('flip')) { g.translate(c.width, 0); g.scale(-1, 1); } g.drawImage(v, 0, 0); void this.find(c);
   }
   private async find(c: HTMLCanvasElement) {

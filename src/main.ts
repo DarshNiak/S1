@@ -32,7 +32,7 @@ const ui = new Ui($('ui'), {
 });
 
 const faces = new FaceSheet($('face'), { set(w, f) { view.faces[w] = f; if (w === 'you') mine(); }, preview(f) { view.trying = f; }, close() { if (room) lobby.show(); else ui.show('menu', true); } });
-for (const w of ['you', 'partner'] as const) void loadFace(w).then(f => { if (f) view.faces[w] = f; if (f && w === 'you') mine(); });
+for (const w of ['you', 'partner'] as const) void loadFace(w).then(f => { if (!f || view.faces[w]) return; /* a photo taken meanwhile is newer */ view.faces[w] = f; if (w === 'you') mine(); });
 
 // ---------------------------------------------------------------- friends
 let room: Room | null = null, reacted = 0, turn = '', wake: { release(): Promise<void> } | null = null;
