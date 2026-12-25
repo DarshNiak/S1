@@ -31,7 +31,7 @@ As in Rooftop Acres: every push to `main` (or the working branch) runs `.github/
 and puts the result on the `gh-pages` branch. GitHub Pages serves that branch.
 
 ## Up to 6 players, no server
-**Play with friends** makes a room with a 5-letter code (or an invitation link). Phones talk straight to each other over
+**Play with friends** makes a room with a 5-letter code, an invitation link and a QR code on the host's screen. Phones talk straight to each other over
 WebRTC (Trystero, as in Rooftop Acres; `src/net/transport.ts`). `src/net/room.ts` does the rest:
 
 - Two teams of up to three; batter and bowler change every 2 balls. An empty team is played by the computer.

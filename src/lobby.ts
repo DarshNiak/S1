@@ -13,6 +13,13 @@ export function thumb(f: Face, size: number): HTMLCanvasElement {
 }
 export class Lobby {
   code = ''; room: Room | null = null; private note = ''; private busy = false; private opened = 0; private last = '';
+  /** the room link as a QR code, for friends standing next to you: [link, picture] */
+  private qr: [string, string] = ['', '']; private big = false;
+  private get link() { return location.href.split('#')[0] + '#' + this.code; }
+  private async makeQr() {
+    const link = this.link; if (this.qr[0] === link) return; this.qr = [link, ''];
+    try { const { default: make } = await import('qrcode-generator'), q = make(0, 'M'); q.addData(link); q.make(); if (this.qr[0] !== link) return; this.qr[1] = q.createDataURL(8, 32); this.paint(); } catch (e) { console.warn(e); this.qr[0] = ''; }
+  }
   constructor(private el: HTMLElement, private h: Hooks) {
     el.addEventListener('click', e => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-n]'); if (!b || (b as HTMLButtonElement).disabled) return;
@@ -21,6 +28,7 @@ export class Lobby {
       if (n === 'join') this.join();
       if (n === 'back') { if (this.room || this.busy) { this.drop(); this.paint(); } else { this.hide(); this.h.close(); } }
       if (n === 'share') void this.share();
+      if (n === 'qr') { this.big = !this.big; this.paint(); }
       if (n === 'team' && this.room) { const me = this.room.player(this.room.me.id); if (me) this.room.team(me.team ? 0 : 1); }
       if (n === 'start') this.h.start();
       if (n === 'face') this.h.face();
@@ -39,9 +47,9 @@ export class Lobby {
     catch (e) { console.warn(e); this.note = 'Could not connect. Check your internet and try again.'; this.code = ''; }
     this.busy = false; this.paint();
   }
-  drop() { this.room = null; this.code = ''; this.busy = false; this.note = ''; this.last = ''; sessionStorage.removeItem('rs.host'); history.replaceState(null, '', location.pathname + location.search); this.h.leave(); }
+  drop() { this.room = null; this.code = ''; this.busy = false; this.note = ''; this.last = ''; this.big = false; sessionStorage.removeItem('rs.host'); history.replaceState(null, '', location.pathname + location.search); this.h.leave(); }
   private async share() {
-    const url = location.href.split('#')[0] + '#' + this.code;
+    const url = this.link;
     try { if (navigator.share) { await navigator.share({ title: 'Rooftop Sixer', text: `Come and play terrace cricket! Room ${this.code}`, url }); return; } } catch { return; /* closed the share sheet */ }
     try { await navigator.clipboard.writeText(url); this.note = 'Link copied. Send it to your friends.'; } catch { this.note = `Tell your friends the code: ${this.code}`; } this.paint();
   }
@@ -56,9 +64,10 @@ export class Lobby {
       const long = performance.now() - this.opened > 12000;
       html = `<div class="card"><h2>Joining ${this.code}…</h2><p aria-live="polite">${r?.full ? 'This room is full: 6 players at most.' : long ? 'Nobody has answered yet. Check the code, and ask the person who made the room to keep the game open on their screen. Some office or college networks block phone-to-phone games; mobile data often works.' : 'Looking for your friends.'}</p><div class="two" style="grid-template-columns:1fr"><button class="big" data-n="back">Cancel</button></div></div>`;
     } else {
+      if (r.isHost) void this.makeQr(); const pic = r.isHost && this.qr[0] === this.link ? this.qr[1] : '';
       const on = r.players.filter(p => p.on).length, me = r.player(r.me.id)!;
       const row = (t: number) => r.players.filter(p => p.team === t).map(p => `<div class="pl${p.on ? '' : ' off'}${p.id === me.id ? ' me' : ''}"><i data-p="${esc(p.id)}">${p.face && !r.hasFace(p) ? '⏳' : '🙂'}</i><span>${esc(p.name)}${p.id === r.host ? ' 👑' : ''}</span></div>`).join('');
-      html = `<div class="card"><p>Room code</p><div class="code">${this.code}</div><button class="big friends" data-n="share">Invite friends</button><div class="teams">${[0, 1].map(t => `<div><b>${TEAMS[t]}</b>${row(t)}</div>`).join('')}</div>
+      html = `<div class="card"><div class="invite${pic ? ' has' : ''}${pic && this.big ? ' zoom' : ''}">${pic ? `<button class="qr" data-n="qr" aria-label="${this.big ? 'Make the QR code smaller' : 'Make the QR code bigger'}"><img src="${pic}" alt="QR code that opens this room"></button>` : ''}<div><p>${pic ? 'Scan, or type the code' : 'Room code'}</p><div class="code">${this.code}</div><button class="big friends" data-n="share">Invite friends</button></div></div><div class="teams">${[0, 1].map(t => `<div><b>${TEAMS[t]}</b>${row(t)}</div>`).join('')}</div>
         <div class="two"><button class="big" data-n="team" ${r.players.filter(p => p.team !== me.team).length >= TEAM ? 'disabled' : ''}>Switch team</button><button class="big" data-n="face">${me.face ? 'Change face' : 'Add your face'}</button></div>
         ${r.isHost ? `<button class="big" data-n="start" ${on < 2 ? 'disabled' : ''}>${on < 2 ? 'Waiting for friends' : 'Start match'}</button>` : ''}<p aria-live="polite">${this.note || (r.isHost ? `${r.players.length} of ${MAX} players. Your face shows on everyone's phone.` : 'The host starts the match. Your face shows on everyone\'s phone.')}</p><button class="plain" data-n="back">Leave room</button></div>`;
     }
