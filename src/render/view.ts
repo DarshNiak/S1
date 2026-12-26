@@ -206,7 +206,7 @@ export class View {
       const a = this.crew[i], moved = Math.hypot(f.x - a.pos.x, f.z - a.pos.z); if (moved > 3) a.place(f.x, f.z, 0); a.pos.set(f.x, 0, f.z); a.look.copy(bp);
       let an: Anim = 'ready', face = Math.atan2(-f.x, -8 - f.z);
       if (i === KEEPER) { face = Math.atan2(-f.x, -12 - f.z); }
-      if (i === BOWLER) { an = 'idle'; face = 0; if (m.phase === 'runup' || m.phase === 'flight') { an = 'bowl'; a.bowlT = m.phase === 'runup' ? m.pt - RUNUP : m.ft; if (m.phase === 'flight' && m.ft > 0.4) an = 'ready'; } if (m.phase === 'ready' && m.pt < 0.8) an = 'idle'; }
+      if (i === BOWLER) { an = 'idle'; face = 0; if (m.phase === 'ready' || m.phase === 'runup') a.look.set(m.batterX, 1.3, -1.35); /* at the batter, not at the ball in their own hand */ if (m.phase === 'runup' || m.phase === 'flight') { an = 'bowl'; a.bowlT = m.phase === 'runup' ? m.pt - RUNUP : m.ft; if (m.phase === 'flight' && m.ft > 0.4) an = 'ready'; } if (m.phase === 'ready' && m.pt < 0.8) an = 'idle'; }
       if (f.act === 'chase') { an = 'run'; face = Math.atan2(f.tx - f.x, f.tz - f.z); if (Math.hypot(f.tx - f.x, f.tz - f.z) < f.reach * 0.6) { an = 'ready'; face = Math.atan2(bp.x - f.x, bp.z - f.z); if (bp.y > 1.4) an = 'catch'; if (an === 'catch' && a.t > 0.6) a.t = 0.3; } }
       else if (f.act === 'pick' || f.act === 'throw' || f.act === 'catch' || f.act === 'fall') { an = f.act; const k = m.fielders[KEEPER]; if (f.act === 'throw') face = Math.atan2(k.x - f.x, k.z - f.z); else if (f.act !== 'catch') face = a.yaw; else face = Math.atan2(-f.x, -f.z); if (f.act === 'throw' && f.actT > 0.6) an = 'idle'; }
       else if (out) an = m.pt > 0.25 + (i % 3) * 0.1 ? 'dance' : an; else if (big && m.pt > 0.3) an = 'sad';
