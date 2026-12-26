@@ -4,7 +4,7 @@
 import { cloneBall, DT, newBall, stepBall, v3, type Ball, type V3 } from './ball';
 import { AIM, makeDelivery, paceToSpeed, readDelivery, speedGun, type BowlInput, type Read } from './delivery';
 import { Rng } from './rng';
-import { LEAD, strike, type Contact, type ShotInput, type Timing } from './shot';
+import { bestWay, LEAD, strike, suits, type Contact, type ShotInput, type Timing } from './shot';
 import { BUILDINGS, CONTACT_Z, edge, PITCH, RELEASE, STUMP } from './world';
 
 export type Mode = 'match' | 'bat' | 'bowl';
@@ -17,18 +17,18 @@ export const SPRINT = 1.75, CALL_FROM = 0.45;
 /** throws at the stumps: a lob, because nobody expected them to run; how much it varies; how often it misses */
 const LOB = 0.6, JITTER = 0.25, WILD = 0.12;
 export const LEVELS: Record<Level, { bat: Timing; speed: [number, number]; aiSd: number; catch: number; /** tap-to-catch: how far off a tap may be, seconds */ grab: number }> = {
-  chill: { bat: { window: 0.2, perfect: 0.05 }, speed: [12, 15], aiSd: 0.085, catch: 0.6, grab: 0.21 },
-  normal: { bat: { window: 0.15, perfect: 0.034 }, speed: [14, 19], aiSd: 0.066, catch: 0.78, grab: 0.155 },
-  pro: { bat: { window: 0.11, perfect: 0.023 }, speed: [17, 23], aiSd: 0.05, catch: 0.88, grab: 0.11 },
+  chill: { bat: { window: 0.2, perfect: 0.05, zone: 0.7 }, speed: [12, 15], aiSd: 0.085, catch: 0.6, grab: 0.21 },
+  normal: { bat: { window: 0.15, perfect: 0.034, zone: 0.5 }, speed: [14, 19], aiSd: 0.066, catch: 0.78, grab: 0.155 },
+  pro: { bat: { window: 0.11, perfect: 0.023, zone: 0.4 }, speed: [17, 23], aiSd: 0.05, catch: 0.88, grab: 0.11 },
 };
-const AI_BAT: Timing = { window: 0.15, perfect: 0.03 };
+const AI_BAT: Timing = { window: 0.15, perfect: 0.03, zone: 0.5 };
 
 export interface Fielder { x: number; z: number; hx: number; hz: number; speed: number; reach: number;
   act: 'wait' | 'chase' | 'pick' | 'throw' | 'fall' | 'catch'; actT: number; tx: number; tz: number }
 export type Ev =
   | { k: 'runup' } | { k: 'release'; gun: number; d: BowlInput }
   | { k: 'bounce'; p: V3; speed: number } | { k: 'wall'; p: V3; speed: number } | { k: 'building'; p: V3; n: V3; i: number; speed: number }
-  | { k: 'swing'; block: boolean } | { k: 'timing'; err: number; window: number; perfect: number; reach: boolean }
+  | { k: 'swing'; block: boolean } | { k: 'timing'; err: number; window: number; perfect: number; reach: boolean; /** how well the direction suited the ball, 0.4..1 */ fit: number }
   | { k: 'hit'; c: Contact; p: V3; block: boolean } | { k: 'miss' }
   | { k: 'skyer'; f: number; who: string } | { k: 'grab'; err: number; window: number; perfect: number }
   | { k: 'four' } | { k: 'six'; dist: number } | { k: 'wide' } | { k: 'pickup'; f: number } | { k: 'drop'; f: number }
@@ -149,7 +149,7 @@ export class Match {
     this.swing = { t0: this.ft, tHit: hit ? tHit : Math.max(this.ft + 0.05, s.at + LEAD), input: s, hit, done: false,
       p: v3(Math.max(-0.9, Math.min(1.1, r.x)), Math.max(0.2, Math.min(1.7, r.y)), CONTACT_Z) };
     this.emit({ k: 'swing', block: s.kind === 'block' });
-    this.emit({ k: 'timing', err, window, perfect: tm.perfect, reach });
+    this.emit({ k: 'timing', err, window, perfect: tm.perfect, reach, fit: s.kind === 'block' ? 1 : suits(s.angle, r, tm.zone) });
     return true;
   }
 
@@ -254,7 +254,7 @@ export class Match {
   private strikeBall(s: ShotInput) {
     const b = this.ball, r = this.read!, tm = this.humanBat ? this.lv.bat : AI_BAT;
     const window = s.kind === 'block' ? tm.window * 1.4 : tm.window;
-    const c = strike(s, s.at + LEAD - r.t, { window, perfect: tm.perfect }, r, this.rng);
+    const c = strike(s, s.at + LEAD - r.t, { ...tm, window }, r, this.rng);
     this.contact = c;
     b.p.y = Math.max(b.p.y, 0.12);
     this.ball = newBall(b.p, c.v, c.w);
@@ -533,8 +533,7 @@ export class Match {
     if (Math.abs(rd.x) > 1.05) return { kind: 'swing', angle: 0, power: 0, at: 99 }; // leaves the wide one
     const dead = rd.bounceZ > -3 && rd.bounceZ < -1.65 && r.chance(0.45);
     if (dead) return { kind: 'block', angle: 0, power: 0, at };
-    const side = Math.max(-1, Math.min(1, rd.x / 0.5));
-    const angle = side * 0.8 + r.gauss() * 0.55;
+    const angle = bestWay(rd) + r.gauss() * 0.55;
     const big = r.chance(Math.min(0.75, 0.18 + 0.22 * need));
     return { kind: 'swing', angle, power: big ? r.range(0.7, 1) : r.range(0.2, 0.52), at: Math.max(0.12, at) };
   }

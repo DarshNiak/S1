@@ -52,5 +52,9 @@ describe('match', () => {
     expect(good).toBeGreaterThan(poor * 1.5);
     expect(avg('chill', 0.08)).toBeGreaterThan(avg('pro', 0.08));
   });
+  it('cares which way you swipe', () => {
+    const runs = (way: 'best' | 'any' | 'wrong') => { let n = 0; for (let i = 0; i < 30; i++) n += play('normal', i, 0.05, 'good', way).m.runs[0]; return n; };
+    const best = runs('best'), any = runs('any'), wrong = runs('wrong'); expect(best).toBeGreaterThan(any * 1.25); expect(any).toBeGreaterThan(wrong * 1.15);
+  });
   it('knows its levels', () => { expect(LEVELS.chill.bat.window).toBeGreaterThan(LEVELS.pro.bat.window); });
 });

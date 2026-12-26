@@ -1,6 +1,6 @@
 // Puts the match on screen: people, ball, cameras, slow motion and the reactions to every event.
 import {
-  ACESFilmicToneMapping, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera, Raycaster, RingGeometry, CircleGeometry, Group,
+  ACESFilmicToneMapping, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera, Raycaster, RingGeometry, CircleGeometry, Group, Shape, ShapeGeometry,
   Scene, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, Plane, DoubleSide,
 } from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -10,7 +10,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { AIM } from '../sim/delivery';
 import { BOWLER, KEEPER, RUNUP, type Ev, type Match } from '../sim/match';
-import { LEAD } from '../sim/shot';
+import { bestWay, LEAD } from '../sim/shot';
 import { edge, PITCH } from '../sim/world';
 import { Fx } from './fx';
 import type { Face, Who } from '../face';
@@ -32,7 +32,7 @@ export class View {
   /** in a match between friends: the third batter, watching from the side */
   private bench: Actor;
   private ball: Mesh; ballPos = V(); private ballSq = 0; private blob: Mesh;
-  private marker = new Group(); private cue = new Group(); private cueRing: Mesh; private cueDot: Mesh; aim = { x: 0.1, z: -5, show: false };
+  private marker = new Group(); private cue = new Group(); private cueRing: Mesh; private cueDot: Mesh; /** which way to swipe */ private cueWay = new Group(); aim = { x: 0.1, z: -5, show: false };
   private camPos = V(0, 9, 14); private camLook = V(0, 1, -12); private fov = 56; private shake = 0; private view: 'bat' | 'bowl' | 'follow' | 'back' | 'menu' | 'face' | 'catch' | 'race' = 'menu';
   /** seconds of slow motion left, and how slow */
   private slow = 0; private slowK = 1; private stop = 0;
@@ -53,7 +53,9 @@ export class View {
     const flat = (g: RingGeometry | CircleGeometry, c: string, o: number) => { const m = new Mesh(g.rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false })); m.renderOrder = 4; return m; };
     this.marker.add(flat(new RingGeometry(0.3, 0.4, 40), '#ff2f5e', 0.95), flat(new RingGeometry(0.12, 0.2, 30), '#ffffff', 0.95), flat(new CircleGeometry(0.08, 20), '#ff2f5e', 1)); s.add(this.marker);
     this.cueRing = new Mesh(new RingGeometry(0.94, 1, 64), new MeshBasicMaterial({ color: '#fff', transparent: true, depthTest: false, side: DoubleSide })); this.cueDot = new Mesh(new RingGeometry(0.2, 0.235, 44), new MeshBasicMaterial({ color: '#fff', transparent: true, depthTest: false, side: DoubleSide }));
-    this.cueRing.renderOrder = this.cueDot.renderOrder = 10; this.cue.add(this.cueRing, this.cueDot); s.add(this.cue);
+    this.cueRing.renderOrder = this.cueDot.renderOrder = 10; this.cue.add(this.cueRing, this.cueDot, this.cueWay); s.add(this.cue);
+    const arrow = (g: number) => { const a = new Shape(); a.moveTo(-0.055 - g, 0.29 - g); a.lineTo(0.055 + g, 0.29 - g); a.lineTo(0.055 + g, 0.5 - g); a.lineTo(0.17 + g * 2.2, 0.5 - g); a.lineTo(0, 0.72 + g * 1.7); a.lineTo(-0.17 - g * 2.2, 0.5 - g); a.lineTo(-0.055 - g, 0.5 - g); a.closePath(); return new ShapeGeometry(a); };
+    for (const [g, c, o] of [[0.028, '#4a2140', 11], [0, '#ffd23f', 12]] as const) { const a = new Mesh(arrow(g), new MeshBasicMaterial({ color: c, transparent: true, depthTest: false, toneMapped: false, side: DoubleSide })); a.renderOrder = o; this.cueWay.add(a); }
 
     this.composer = new EffectComposer(r, new WebGLRenderTarget(4, 4, { type: HalfFloatType, samples: 4 }));
     this.composer.addPass(new RenderPass(s, this.cam));
@@ -270,7 +272,7 @@ export class View {
     const G = m.grab;
     if (G && m.catching) { // the same ring as for batting, over the hands
       const f = m.fielders[G.f], left = G.t - m.hitT; if (this.view !== 'catch') return;
-      this.cue.visible = true; this.cue.position.set(f.x, 2.05, f.z).lerp(this.cam.position, 0.12); this.cue.quaternion.copy(this.cam.quaternion); const good = Math.abs(left) < G.window * 0.6; this.cueRing.scale.setScalar(Math.min(1, 0.235 + Math.max(0, left) * 1.15));
+      this.cue.visible = true; this.cueWay.visible = false; this.cue.position.set(f.x, 2.05, f.z).lerp(this.cam.position, 0.12); this.cue.quaternion.copy(this.cam.quaternion); const good = Math.abs(left) < G.window * 0.6; this.cueRing.scale.setScalar(Math.min(1, 0.235 + Math.max(0, left) * 1.15));
       for (const o of [this.cueRing, this.cueDot]) { const mm = o.material as MeshBasicMaterial; mm.color.set(good ? '#4dff88' : '#ffffff'); mm.opacity = 0.95; }
       return;
     }
@@ -280,7 +282,7 @@ export class View {
     if (!m.userBats || !m.mine || !this.showCue || m.swing) return;
     // the ring closes on the spot where the ball will be: swipe when it shuts
     const left = r.t - LEAD - m.ft, w = m.lv.bat; if (left < -w.window * 0.7) return;
-    this.cue.visible = true; this.cue.position.set(r.x, r.y, -1.6); this.cue.quaternion.copy(this.cam.quaternion);
+    this.cue.visible = true; this.cueWay.visible = true; this.cueWay.rotation.z = -bestWay(r); this.cue.position.set(r.x, r.y, -1.6); this.cue.quaternion.copy(this.cam.quaternion);
     const good = Math.abs(left) < w.window * 0.6; this.cueRing.scale.setScalar(Math.min(1, 0.235 + Math.max(0, left) * 1.9));
     for (const o of [this.cueRing, this.cueDot]) { const mm = o.material as MeshBasicMaterial; mm.color.set(good ? '#4dff88' : '#ffffff'); mm.opacity = Math.min(1, 0.35 + (1 - Math.min(1, left)) * 0.6); }
   }

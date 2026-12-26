@@ -82,8 +82,8 @@ export class Ui {
   say(text: string, at: () => { x: number; y: number } | null, loud = false, ms = 1900, cls = '') { const el = document.createElement('div'); el.className = 'say ' + cls + (loud ? ' loud' : ''); el.textContent = text; this.root.prepend(el); this.says.push({ el, at, until: performance.now() + ms }); }
   tip(t: string) { this.$.tip.textContent = t; this.show('tip', !!t); }
   gun(kmh: number, name: string) { const g = this.$.gun; g.innerHTML = `${kmh}<small>${name}</small>`; g.classList.remove('hide'); g.style.animation = 'none'; void g.offsetWidth; g.style.animation = ''; }
-  timing(err: number, w: number, perfect: number, reach: boolean) {
-    const t = this.$.timing, a = Math.abs(err); t.children[0].textContent = !reach ? 'Out of reach' : a <= perfect ? 'Perfect!' : a > w ? (err < 0 ? 'Way too early' : 'Way too late') : a > w * 0.45 ? (err < 0 ? 'Early' : 'Late') : err < 0 ? 'A touch early' : 'A touch late';
+  timing(err: number, w: number, perfect: number, reach: boolean, wrong = false) {
+    const t = this.$.timing, a = Math.abs(err); t.children[0].textContent = !reach ? 'Out of reach' : a <= perfect ? 'Perfect!' : a > w ? (err < 0 ? 'Way too early' : 'Way too late') : a > w * 0.45 ? (err < 0 ? 'Early' : 'Late') : err < 0 ? 'A touch early' : 'A touch late'; if (wrong && reach && a <= w) t.children[0].textContent = a <= w * 0.45 ? 'Good timing, wrong way!' : 'Wrong way!';
     (t.querySelector('em') as HTMLElement).style.left = `${50 + Math.max(-49, Math.min(49, (err / w) * 42))}%`; this.show('timing', true); this.timingT = performance.now() + 1200;
   }
   card(m: Match, bill: Bill) {

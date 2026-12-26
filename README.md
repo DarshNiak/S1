@@ -6,7 +6,7 @@ their own phone.
 
 ## Play
 - **Batting**: swipe where you want to hit, when the ring closes on the ball. Long swipe = in the air, short swipe = along
-  the ground. Tap = block. Hitting with the line of the ball works best: wide ones to the right, leg-side ones to the left.
+  the ground. Tap = block. Direction counts: wide ones go right, straight ones straight, leg-side ones left (an arrow shows it, except on Pro). The wrong way means a weak hit or an edge.
 - **Bowling**: drag on the pitch to choose where it bounces, then flick the ball up. Faster flick = faster ball, less
   accurate. Bend the flick to swing it (Fast) or turn it (Spin). Bowl the same ball twice and the batter reads it.
 - Over the wall = 6, into the wall = 4. Batters run on their own. A match is 2 overs each, 3 wickets.

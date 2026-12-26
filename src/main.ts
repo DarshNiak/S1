@@ -9,6 +9,7 @@ import { Lobby, thumb } from './lobby';
 import { Room } from './net/room';
 import { openTransport } from './net/transport';
 import { DT } from './sim/ball';
+import { WRONG } from './sim/shot';
 import { Match, type Ev, type Mode } from './sim/match';
 import { REACT, Ui, type Bill } from './ui';
 import { View } from './render/view';
@@ -87,7 +88,7 @@ function ready() {
   }
   const bowl = !m.userBats; ui.show('pad', bowl && m.phase === 'ready'); ui.show('gun', false);
   if (bowl) { ui.tip(''); ui.show('hand', false); return; }
-  const n = seen('bat'), tips = ['Swipe when the ring closes', 'Long swipe = in the air', 'Short swipe = along the ground', 'Swipe left or right to pick your side', 'Tap to block a tricky one'];
+  const n = seen('bat'), tips = ['Swipe when the ring closes', 'Long swipe = in the air', 'Short swipe = along the ground', 'Swipe the way the arrow points', 'Tap to block a tricky one'];
   ui.tip(n < 10 || lessons < 1 ? (view.showCue ? tips[n % 5] : 'No ring on Pro. Watch the ball!') : ''); ui.show('hand', n < 2); lessons++;
 }
 
@@ -102,7 +103,7 @@ function on(e: Ev) {
     case 'release': sfx.release(); ui.show('hand', false); ui.gun(e.gun, e.d.type === 'spin' ? 'spin' : e.d.pace < 0.12 ? 'slow ball!' : 'km/h'); break;
     case 'bounce': sfx.bounce(e.speed); break;
     case 'swing': if (g.userBats) ui.tip(''); break;
-    case 'timing': if (g.userBats && g.mine) ui.timing(e.err, e.window, e.perfect, e.reach); break;
+    case 'timing': if (g.userBats && g.mine) ui.timing(e.err, e.window, e.perfect, e.reach, e.fit < WRONG); break;
     case 'miss': sfx.whoosh(); if (g.userBats || Math.random() < 0.5) setTimeout(() => { if (m === g && !g.bowled && g.phase !== 'over' && g.phase !== 'break') ui.shout('MISS', pick(J.miss), '#7a5cff', true, 1200); }, 260); break;
     case 'hit': if (e.c.edge) { sfx.edge(); ui.shout('EDGE!', '', '#ff8a3d', true, 900); } else sfx.bat(e.block ? 0.15 : e.c.q, e.c.perfect); if (e.c.perfect && !e.block) ui.shout(pick(J.perfect), '', '#ffa200', true, 800); break;
     case 'wall': sfx.wall(); break;
