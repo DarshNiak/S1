@@ -114,6 +114,8 @@ export class Actor {
   pos = new Vector3(); yaw = 0; anim: Anim = 'idle'; t = 0;
   /** what the eyes and head follow */
   look = new Vector3(0, 1, -8);
+  /** Aiming at a far spot on the ground: head and eyes turn more than they really would, or nobody could tell. */
+  stare = false;
   /** world hand positions while holding a bat */
   gripR: Vector3 | null = null; gripL: Vector3 | null = null;
   /** extra lean for the batter, and how far round a swing has turned them */
@@ -203,9 +205,9 @@ export class Actor {
     this.bx = Math.max(-0.6, Math.min(0.6, this.bx + this.bvx * h)); this.bz = Math.max(-0.6, Math.min(0.6, this.bz + this.bvz * h));
     const neck = 0.72;
     this.head.position.set(-Math.sin(this.roll) * neck, this.hip + Math.cos(this.pitch) * neck + 0.02 + this.lift2, Math.sin(this.pitch) * neck * 0.9);
-    const dx = this.look.x - this.pos.x, dz = this.look.z - this.pos.z, dy = this.look.y - 1.25, want = tip ? 0 : wrap(Math.atan2(dx, dz) - yaw), ty = Math.max(-1.45, Math.min(1.45, want)), tx = Math.max(-0.5, Math.min(0.5, -Math.atan2(dy, Math.hypot(dx, dz) + 0.5)));
+    const dx = this.look.x - this.pos.x, dz = this.look.z - this.pos.z, dy = this.look.y - 1.25, far = this.stare ? 1 : 0, want = tip ? 0 : wrap(Math.atan2(dx, dz) - yaw) * (1 + 3.5 * far), ty = Math.max(-1.45, Math.min(1.45, want)), tx = Math.max(-0.5, Math.min(0.5, -Math.atan2(dy, Math.hypot(dx, dz) + 0.5) * (1 + 1.2 * far)));
     this.head.rotation.set(damp(this.head.rotation.x - this.bx, tx, 12, dt) + this.bx, damp(this.head.rotation.y, ty, 12, dt), this.roll * 0.6 + this.bz, 'YXZ');
-    this.pupils.position.set(Math.max(-0.035, Math.min(0.035, (want - ty) * 0.1 + (ty - this.head.rotation.y) * 0.12)), Math.max(-0.03, Math.min(0.03, -tx * 0.05)), 0);
+    this.pupils.position.set(Math.max(-0.035, Math.min(0.035, far * want * 0.09 + (want - ty) * 0.1 + (ty - this.head.rotation.y) * 0.12)), Math.max(-0.03, Math.min(0.03, -tx * (0.05 + 0.07 * far))), 0);
     this.root.updateMatrixWorld(true);
 
     this.act(dt, time);
