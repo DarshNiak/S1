@@ -1,0 +1,1 @@
+var e=new URL(`vision_wasm_internal-71BQElmk.wasm`,import.meta.url).href;export{e as default};
