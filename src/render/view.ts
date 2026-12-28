@@ -1,6 +1,6 @@
 // Puts the match on screen: people, ball, cameras, slow motion and the reactions to every event.
 import {
-  ACESFilmicToneMapping, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera, Raycaster, RingGeometry, CircleGeometry, Group, Shape, ShapeGeometry,
+  ACESFilmicToneMapping, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera, Raycaster, RingGeometry, CircleGeometry, Group, LatheGeometry, MeshStandardMaterial, TorusGeometry, Shape, ShapeGeometry,
   Scene, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget, Plane, DoubleSide,
 } from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -54,6 +54,8 @@ export class View {
     this.marker.add(flat(new RingGeometry(0.3, 0.4, 40), '#ff2f5e', 0.95), flat(new RingGeometry(0.12, 0.2, 30), '#ffffff', 0.95), flat(new CircleGeometry(0.08, 20), '#ff2f5e', 1)); s.add(this.marker);
     this.cueRing = new Mesh(new RingGeometry(0.94, 1, 64), new MeshBasicMaterial({ color: '#fff', transparent: true, depthTest: false, side: DoubleSide })); this.cueDot = new Mesh(new RingGeometry(0.2, 0.235, 44), new MeshBasicMaterial({ color: '#fff', transparent: true, depthTest: false, side: DoubleSide }));
     this.cueRing.renderOrder = this.cueDot.renderOrder = 10; this.cue.add(this.cueRing, this.cueDot, this.cueWay); s.add(this.cue);
+    { const gold = new MeshStandardMaterial({ color: '#ffc21f', roughness: 0.22, metalness: 0.45, emissive: '#a35a00', emissiveIntensity: 0.35 }), P = [[0, 0], [0.24, 0], [0.24, 0.05], [0.1, 0.1], [0.06, 0.2], [0.07, 0.3], [0.2, 0.38], [0.31, 0.55], [0.35, 0.82], [0.38, 0.85], [0.33, 0.85], [0.28, 0.58], [0, 0.42]].map(([x, y]) => new Vector2(x, y));
+      const cup = new Mesh(new LatheGeometry(P, 40), gold); gold.side = DoubleSide; this.trophy.add(cup); for (const x of [-1, 1]) { const h = new Mesh(new TorusGeometry(0.14, 0.032, 10, 28), gold); h.position.set(x * 0.4, 0.64, 0); h.scale.set(1, 1.25, 1); this.trophy.add(h); } this.trophy.traverse(o => { o.castShadow = true; }); this.trophy.visible = false; s.add(this.trophy); }
     const arrow = (g: number) => { const a = new Shape(); a.moveTo(-0.055 - g, 0.29 - g); a.lineTo(0.055 + g, 0.29 - g); a.lineTo(0.055 + g, 0.5 - g); a.lineTo(0.17 + g * 2.2, 0.5 - g); a.lineTo(0, 0.72 + g * 1.7); a.lineTo(-0.17 - g * 2.2, 0.5 - g); a.lineTo(-0.055 - g, 0.5 - g); a.closePath(); return new ShapeGeometry(a); };
     for (const [g, c, o] of [[0.028, '#4a2140', 11], [0, '#ffd23f', 12]] as const) { const a = new Mesh(arrow(g), new MeshBasicMaterial({ color: c, transparent: true, depthTest: false, toneMapped: false, side: DoubleSide })); a.renderOrder = o; this.cueWay.add(a); }
 
@@ -106,6 +108,8 @@ export class View {
   friends = new Map<string, Face>(); gang: string[] | null = null; private who = new Map<string, Actor>();
   /** just above a player's head, in canvas pixels */
   above(id: string) { const a = this.who.get(id); return a && this.view !== 'face' ? this.project({ x: a.pos.x, y: 1.95, z: a.pos.z }) : null; }
+  /** the cup is won: dancing under the trophy */
+  party = false; private trophy = new Group(); private popT = 0;
   /** A face being tried on: shown big, turning, without the pot. */
   trying: Face | null = null;
   /** Your side wears the selfies: both batters while you bat, the bowler while you bowl. */
@@ -169,6 +173,7 @@ export class View {
 
   update(dt: number, m: Match | null, simDt: number) {
     this.time += dt; const t = this.time, sd = Math.min(simDt, 0.05);
+    this.trophy.visible = this.party; if (this.party) { this.trophy.position.set(0, 2.2 + Math.sin(t * 4.7) * 0.07, -5.3); this.trophy.rotation.y = t * 1.3; if ((this.popT -= dt) < 0) { this.popT = 0.55; const x = Math.random() * 5 - 2.5; this.fx.confetti({ x, y: 2.6, z: -6 }, 26, 3.6); } }
     this.wear(m); if (m) this.people(m, sd, t); else this.idle(sd, t);
     this.stage.update(sd, t);
     const live = !!m && (m.phase === 'flight' || m.phase === 'live' || m.phase === 'dead') && m.holder < 0;
@@ -290,7 +295,7 @@ export class View {
   // ---------------------------------------------------------------- cameras
   private camera(dt: number, m: Match | null) {
     const p = V(), l = V(); let k = 4, fov = 56; const bp = this.ballPos;
-    if (!m || m.phase === 'break' || m.phase === 'over') { const a = this.time * 0.13; p.set(Math.sin(a) * 2.2, 2.6, 2.6); l.set(0, 0.35, -8); if (m) p.set(Math.sin(a) * 3, 5, 9); k = 2.2; fov = 52; if (!m && this.gang) { p.set(Math.sin(a) * 0.6, 2.5, 2.4); l.set(0, -2.2, -8); } if (this.trying) { p.set(0, 1.42, -2.55); l.set(0, 0.98, -5); k = 6; fov = 46; } this.view = 'menu'; }
+    if (!m || m.phase === 'break' || m.phase === 'over') { const a = this.time * 0.13; p.set(Math.sin(a) * 2.2, 2.6, 2.6); l.set(0, 0.35, -8); if (m) p.set(Math.sin(a) * 3, 5, 9); k = 2.2; fov = 52; if (!m && (this.gang || this.party)) { p.set(Math.sin(a) * 0.6, 2.5, 2.4); l.set(0, -2.2, -8); } if (this.trying) { p.set(0, 1.42, -2.55); l.set(0, 0.98, -5); k = 6; fov = 46; } this.view = 'menu'; }
     else {
       if (m.phase === 'ready' || m.phase === 'runup') { const was = this.view; this.view = m.userBats ? 'bat' : 'bowl'; if (was !== this.view && was !== 'menu') this.snap = true; }
       if (this.view === 'bat') { p.set(0.42, 2.45, 4.5); l.set(0.12, 0.62, -8); k = 5; if (m.phase === 'flight') { l.x += Math.max(-0.4, Math.min(0.4, bp.x * 0.3)); } }

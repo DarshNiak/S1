@@ -2,6 +2,7 @@ import '@fontsource/baloo-2/latin-700.css';
 import '@fontsource/baloo-2/latin-800.css';
 import './style.css';
 import { sfx } from './audio';
+import { cupsWon, loadCup, newCup, played, rival, saveCup, TEAMS4, type Cup } from './cup';
 import { FaceSheet, faceHash, loadFace, packFace, unpackFace } from './face';
 import { Input } from './input';
 import { J, pick } from './jokes';
@@ -10,7 +11,7 @@ import { Room } from './net/room';
 import { openTransport } from './net/transport';
 import { DT } from './sim/ball';
 import { WRONG } from './sim/shot';
-import { Match, type Ev, type Mode } from './sim/match';
+import { Match, type Ev, type Level, type Mode } from './sim/match';
 import { REACT, Ui, type Bill } from './ui';
 import { View } from './render/view';
 
@@ -19,12 +20,21 @@ const game = $('game'), view = new View($('gl') as HTMLCanvasElement), seen = (k
 view.calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let m: Match | null = null, acc = 0, last = performance.now(), bill: Bill, lessons = 0;
 
+/** the cup being played against the computer, and the other team's name; fresh: its last match has just ended */
+let cup: Cup | null = null, foe = '', fresh = false;
+function solo(mode: Mode, level: Level, skill = 1) {
+  foe = cup ? TEAMS4[rival(cup)].name : ''; party(null); m = new Match(mode, level, (Math.random() * 2 ** 31) | 0, null, skill); (globalThis as any).__match = m; bill = { windows: 0, lost: 0, drops: 0, best: 0 }; acc = 0;
+    view.showCue = level !== 'pro' || mode === 'bat'; view.showBounce = level !== 'pro'; view.stage.mend(); view.begin(m); view.aim.x = 0.1; view.aim.z = -5; lessons = 0; ui.screen('game'); ui.score(m); ready();
+}
+
 const ui = new Ui($('ui'), {
-  play(mode: Mode) {
-    m = new Match(mode, ui.level, (Math.random() * 2 ** 31) | 0); (globalThis as any).__match = m; bill = { windows: 0, lost: 0, drops: 0, best: 0 }; acc = 0;
-    view.showCue = ui.level !== 'pro' || mode === 'bat'; view.showBounce = ui.level !== 'pro'; view.stage.mend(); view.begin(m); view.aim.x = 0.1; view.aim.z = -5; lessons = 0; ui.screen('game'); ui.score(m); ready();
+  play(mode: Mode) { cup = null; solo(mode, ui.level); },
+  cup(a) {
+    if (a !== 'play') { party(null); m = null; view.gang = null; cup = (a === 'open' && loadCup()) || newCup(ui.level); if (a === 'open' && cup.champ !== null && !fresh) cup = newCup(ui.level); if (a === 'new' || !loadCup()) saveCup(cup); if (cup.champ === 0) { party([]); sfx.win(); } fresh = false; ui.cup(cup, cupsWon()); return; }
+    if (cup && rival(cup)) solo('match', cup.level, TEAMS4[rival(cup)].skill);
   },
-  quit() { m = null; if (room) lobby.drop(); ui.screen('menu'); },
+  next() { room?.startGame(ui.level); },
+  quit() { m = null; cup = null; party(null); if (room) lobby.drop(); ui.screen('menu'); },
   face() { ui.show('menu', false); faces.show(); },
   friends() { ui.show('menu', false); lobby.show(); },
   lobby() { room?.toLobby(); },
@@ -47,9 +57,9 @@ const lobby: Lobby = new Lobby($('net'), {
   async open(code, create, lan) {
     const net = lan ?? openTransport(code), f = view.faces.you; view.friends.clear(); if (f) view.friends.set(me, f);
     room = new Room(net, { id: me, name: lobby.name || 'Player', face: faceHash(f) }, {
-      room() { for (const id of [...view.friends.keys()]) if (id !== me && !room?.player(id)?.face) view.friends.delete(id); view.gang = room?.players.map(p => p.id) ?? null; lobby.paint(); },
+      room() { for (const id of [...view.friends.keys()]) if (id !== me && !room?.player(id)?.face) view.friends.delete(id); if (!view.party) view.gang = room?.players.map(p => p.id) ?? null; lobby.paint(); if (m?.seats && m.phase === 'over') netEnd(m); },
       game(g) {
-        if (!g) { m = null; view.trying = null; ui.screen('menu'); ui.show('menu', false); lobby.show(); return; }
+        party(null); if (!g) { m = null; view.trying = null; ui.screen('menu'); ui.show('menu', false); lobby.show(); return; }
         m = room!.match; (globalThis as any).__match = m; bill = { windows: 0, lost: 0, drops: 0, best: 0 }; turn = ''; if (view.trying) { faces.hide(); } lobby.hide();
         view.showCue = g.level !== 'pro'; view.showBounce = g.level !== 'pro'; view.stage.mend(); view.begin(m!); ui.show('menu', false); ui.screen('game'); ui.score(m!); ready();
         void (navigator as any).wakeLock?.request('screen').then((w: typeof wake) => { wake = w; }).catch(() => {});
@@ -60,10 +70,10 @@ const lobby: Lobby = new Lobby($('net'), {
     }, create);
     (globalThis as any).__room = room; (globalThis as any).__lobby = lobby; const r = room; view.gang = r.players.map(p => p.id); await (net as { ready?: Promise<void> }).ready?.catch(e => { r.leave(); if (room === r) room = null; throw e; }); return r;
   },
-  leave() { room?.leave(); room = null; view.gang = null; view.friends.clear(); void wake?.release().catch(() => {}); wake = null; },
+  leave() { party(null); room?.leave(); room = null; view.gang = null; view.friends.clear(); void wake?.release().catch(() => {}); wake = null; },
   close() { ui.show('menu', true); },
   face() { lobby.hide(); faces.show(true); },
-  start() { room?.startGame(ui.level); },
+  start() { room?.startGame(ui.level, lobby.of); },
   faceOf: id => view.friends.get(id) ?? null,
   name(n) { localStorage.setItem('rs.name', n.replace(/[<>&"']/g, '').slice(0, 12)); },
 });
@@ -95,6 +105,13 @@ function ready() {
 const head = (w: 'bowler' | 'keeper' | 'striker' | number) => () => (m ? view.project(view.headOf(w, m)) : null);
 view.onSmash = p => { bill.windows++; sfx.glass(); const q = p.clone(); q.y += 1.2; ui.say(pick(J.aunty), () => (view.closeUp ? null : view.project(q)), true, 2600); };
 
+/** The trophy comes out: these players (or just you) dance under it. */
+function party(ids: string[] | null) { view.party = !!ids; if (room) view.gang = ids ?? room.players.map(p => p.id); }
+/** The end of a match between friends, painted again when the host has counted it. */
+function netEnd(g: Match) {
+  const c = room?.cup ?? null, counted = !!c && c.last === room?.game?.id; ui.netCard(g, bill, !!room?.isHost, c, counted);
+  if (c && counted && c.over && !view.party) { const w = c.wins[0] > c.wins[1] ? 0 : 1; party(c.rows.filter(p => p.team === w).map(p => p.id)); sfx.win(); sfx.cheer(1); }
+}
 function on(e: Ev) {
   const g = m!; view.on(e, g);
   switch (e.k) {
@@ -121,8 +138,9 @@ function on(e: Ev) {
     case 'wide': ui.shout('WIDE', 'One free run', '#7a5cff', true, 1400); ui.score(g); break;
     case 'out': ui.tip(''); ui.show('gun', false); if (e.how !== 'caught') sfx.stumps(); else sfx.thud(); setTimeout(() => (g.userBats ? sfx.aww() : sfx.cheer(1)), 200); if (!g.userBats) sfx.dhol(); ui.shout(e.how === 'bowled' ? 'BOWLED!' : e.how === 'runout' ? 'RUN OUT!' : 'CAUGHT!', e.how === 'caught' && g.grab?.caught ? (g.seats ? `${nameOf(g.grab.who)}: ` : '') + pick(J.grab) : pick(J[e.how]), g.userBats ? '#ff4d6d' : '#06b98a', false, 2400); (document.querySelector('#shout b') as HTMLElement).style.fontSize = 'min(17cqw,84px)'; ui.score(g); break;
     case 'runs': ui.score(g); if (e.n) { ui.shout(`+${e.n}`, '', '#3a86ff', true, 1000); sfx.pop(); } break;
-    case 'break': sfx.cheer(0.7); if (g.seats) ui.netCard(g, bill, false); else ui.card(g, bill); break;
-    case 'end': if (g.result === 'win') { sfx.win(); view.stage.cheer(1.2); } else sfx.lose(); if (g.seats) ui.netCard(g, bill, !!room?.isHost); else ui.card(g, bill); break;
+    case 'break': sfx.cheer(0.7); if (g.seats) ui.netCard(g, bill, false); else ui.card(g, bill, foe); break;
+    case 'end': if (cup) { played(cup, g.runs[0], g.runs[1]); saveCup(cup); fresh = true; if (cup.champ === 0) localStorage.setItem('rs.cups', String(cupsWon() + 1)); }
+      if (g.result === 'win') { sfx.win(); view.stage.cheer(1.2); } else sfx.lose(); if (g.seats) netEnd(g); else ui.card(g, bill, foe); break;
   }
 }
 
@@ -155,7 +173,7 @@ function tick(dt: number) {
   if (room) { room.tick(dt); if (m) room.drive(sd, on); else if ((lobbyT += dt) > 1) { lobbyT = 0; lobby.paint(true); } }
   if (m && !m.seats) { acc += sd; while (acc >= DT) { m.step(); acc -= DT; if (m.events.length) for (const e of m.events.splice(0)) on(e); if (!m) break; } }
   ui.offer(m && (m.seats ? room?.caller === me : m.userBats) ? m.offer : '');
-  view.update(dt, m, sd); input.draw(game.clientWidth, game.clientHeight); ui.frame();
+  view.update(dt, view.party ? null : m, sd); input.draw(game.clientWidth, game.clientHeight); ui.frame();
   if (m?.seats && m.phase !== 'break' && m.phase !== 'over') ui.tags((m.grab && !view.closeUp && (m.phase === 'live' || m.grab.caught) ? [m.grab.who] : m.phase === 'live' || m.phase === 'dead' ? [] : [m.batter, m.bowler, ...m.waiting, ...m.others]).filter(id => id && id !== me).map(id => ({ name: nameOf(id), at: view.above(id) }))); else if (room && !m && lobby.visible) ui.tags(room.players.map(p => ({ name: p.name, at: view.above(p.id) }))); else ui.tags([]);
 }
 if (new URLSearchParams(location.search).has('test')) (globalThis as any).__tick = tick; else requestAnimationFrame(frame); // ?test: the test script turns the clock

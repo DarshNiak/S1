@@ -13,6 +13,9 @@ import type { PeerId, Transport } from './transport';
 export const MAX = 6, TEAM = 3;
 export interface Player { id: string; name: string; /** fingerprint of their face, '' = none */ face: string; team: 0 | 1; on: boolean }
 export interface Game { id: number; seed: number; level: Level; teams: [string[], string[]] }
+/** Several matches between the same two teams. */
+export interface Series { of: number; done: number; wins: [number, number]; /** the last match counted */ last: number; over: boolean; rows: { id: string; name: string; team: 0 | 1; r: number; w: number; c: number }[] }
+export const points = (p: { r: number; w: number; c: number }) => p.r + 10 * p.w + 5 * p.c;
 /** A face as it travels: see pack() in face.ts. */
 export type Packed = Record<string, unknown>;
 type Op = { t: number; bowl?: BowlInput; ai?: boolean; human?: boolean; shot?: ShotInput };
@@ -34,7 +37,7 @@ export interface Hooks {
 const SILENT = 5, SLOW = 25;
 
 export class Room {
-  players: Player[] = []; host = ''; term = 0; game: Game | null = null; match: Match | null = null;
+  players: Player[] = []; host = ''; term = 0; game: Game | null = null; cup: Series | null = null; match: Match | null = null;
   /** seconds since this phone opened the room */
   time = 0;
   /** names left out of the hash check in tests */
@@ -64,7 +67,7 @@ export class Room {
   private all(m: Record<string, unknown>) { this.net.send(this.wrap(m)); }
   /** Straight there if we can, else through the host. */
   private to(id: string, m: Record<string, unknown>) { const p = this.peer.get(id) ?? this.peer.get(this.host); if (p) this.net.send({ ...this.wrap(m), to: id }, p); }
-  private roomMsg() { return { k: 'room', term: this.term, players: this.players, game: this.game }; }
+  private roomMsg() { return { k: 'room', term: this.term, players: this.players, game: this.game, cup: this.cup }; }
   private tell() { if (this.isHost) this.all(this.roomMsg()); this.h.room(); }
 
   private got(m: any, from: PeerId) {
@@ -81,7 +84,7 @@ export class Room {
       case 'beat': if (direct && Number.isFinite(m.c)) this.net.send(this.wrap({ k: 'echo', c: m.c }), from); this.links.set(o, Array.isArray(m.l) ? m.l.filter((x: unknown) => typeof x === 'string').slice(0, 12) : []); break;
       case 'echo': { const p = performance.now() - m.c; if (direct && p >= 0 && p < 10000) { const q = this.pings.get(o); this.pings.set(o, q === undefined ? p : p < q ? q + (p - q) * 0.5 : q + (p - q) * 0.25); } break; }
       case 'room': this.roomFrom(o, m); break;
-      case 'team': if (this.isHost && !this.game) this.setTeam(o, m.team === 1 ? 1 : 0); break;
+      case 'team': if (this.isHost && !this.game && !this.cup) this.setTeam(o, m.team === 1 ? 1 : 0); break;
       case 't': if (m.g === this.game?.id && Number.isInteger(m.b) && Number.isFinite(m.t) && Array.isArray(m.ops)) { const key = m.b + ' ' + o, old = this.clocks.get(key); if (!old || m.t >= old.t || m.ops.length > old.ops.length) this.clocks.set(key, m); } break;
       case 'bowl': if (m.g === this.game?.id && Number.isInteger(m.b) && m.d && this.match && m.b === this.match.ballNo ? this.match.bowler === o : m.g === this.game?.id) this.bowls.set(m.b, m.d); break;
       case 'grab': if (m.g === this.game?.id && Number.isInteger(m.b) && (m.e === null || m.e === 'ai' || Number.isFinite(m.e)) && this.match && m.b >= this.match.ballNo && m.b < this.match.ballNo + 9) this.grabs.set(m.b + ' ' + o, m.e); break;
@@ -97,6 +100,18 @@ export class Room {
     if (!p || typeof p.id !== 'string' || !p.id || p.id.length > 40) return null;
     return { id: p.id, name: String(p.name ?? '').replace(/[<>&"']/g, '').trim().slice(0, 12) || 'Player', face: typeof p.face === 'string' ? p.face.slice(0, 20) : '' };
   }
+  private static cleanCup(c: any): Series | null {
+    const n = (v: unknown) => (Number.isFinite(v) ? Math.max(0, Math.min(1e9, v as number)) : 0); if (!c || !Array.isArray(c.wins) || !Array.isArray(c.rows)) return null;
+    return { of: n(c.of), done: n(c.done), wins: [n(c.wins[0]), n(c.wins[1])], last: n(c.last), over: !!c.over, rows: c.rows.slice(0, 12).flatMap((x: any) => { const p = Room.clean(x); return p ? [{ id: p.id, name: p.name, team: x.team === 1 ? 1 as const : 0 as const, r: n(x.r), w: n(x.w), c: n(x.c) }] : []; }) };
+  }
+  /** The host adds up the match that just ended. */
+  private count() {
+    const c = this.cup, m = this.match, g = this.game; if (!c || !m || !g || m.phase !== 'over' || c.last === g.id) return; c.last = g.id; c.done++;
+    if (m.runs[0] !== m.runs[1]) c.wins[m.runs[0] > m.runs[1] ? 0 : 1]++;
+    for (const team of [0, 1] as const) for (const id of g.teams[team]) { const t = m.tally[id] ?? [0, 0, 0], name = this.player(id)?.name; let x = c.rows.find(o => o.id === id); if (!x) c.rows.push(x = { id, name: name ?? 'Player', team, r: 0, w: 0, c: 0 }); x.team = team; if (name) x.name = name; x.r += t[0]; x.w += t[1]; x.c += t[2]; }
+    c.rows.sort((a, b) => points(b) - points(a)); const [a, b] = c.wins; c.over = a !== b && (Math.max(a, b) > c.of / 2 || c.done >= c.of); this.tell(); // level after the last one: one more decides
+  }
+  endCup() { if (this.isHost && this.cup) { this.cup = null; this.tell(); } }
   private join(q: any) {
     const p = Room.clean(q); if (!p) return; const old = this.player(p.id);
     if (old) { if (old.on && old.name === p.name && old.face === p.face) return; Object.assign(old, p, { on: true }); return this.tell(); }
@@ -111,7 +126,7 @@ export class Room {
     const was = this.game?.id;
     this.term = m.term; this.host = o;
     this.players = m.players.slice(0, MAX).flatMap((p: any) => { const c = Room.clean(p); return c ? [{ ...c, team: p.team === 1 ? 1 : 0, on: !!p.on } as Player] : []; });
-    this.game = m.game && Array.isArray(m.game.teams) ? m.game : null; this.full = !!m.full;
+    this.game = m.game && Array.isArray(m.game.teams) ? m.game : null; this.full = !!m.full; this.cup = Room.cleanCup(m.cup);
     if (this.game?.id !== was) this.begin();
     this.h.room();
   }
@@ -122,13 +137,15 @@ export class Room {
 
   // ---------------------------------------------------------------- what the player does
   setMe(name: string, face: string) { this.me = { ...this.me, name, face }; if (this.isHost) this.join(this.me); else this.all({ k: 'hello', p: this.me }); }
-  team(t: 0 | 1) { if (this.isHost) { if (!this.game) this.setTeam(this.me.id, t); } else this.all({ k: 'team', team: t }); }
-  startGame(level: Level) {
+  team(t: 0 | 1) { if (this.isHost) { if (!this.game && !this.cup) this.setTeam(this.me.id, t); } else this.all({ k: 'team', team: t }); }
+  /** `of` > 1 starts a cup of that many matches; while one runs, this is its next match. */
+  startGame(level: Level, of = 1) {
     if (!this.isHost) return; const on = this.players.filter(p => p.on); if (on.length < 2) return;
     this.players = on; const t = (n: number) => on.filter(p => p.team === n).map(p => p.id);
-    this.game = { id: (Math.random() * 1e9) | 0, seed: (Math.random() * 2 ** 31) | 0, level, teams: [t(0), t(1)] }; this.tell(); this.begin();
+    if (this.cup?.over) this.cup = null; if (!this.cup && of > 1) this.cup = { of, done: 0, wins: [0, 0], last: 0, over: false, rows: [] };
+    this.game = { id: 1 + ((Math.random() * 1e9) | 0), seed: (Math.random() * 2 ** 31) | 0, level, teams: [t(0), t(1)] }; this.tell(); this.begin();
   }
-  toLobby() { if (this.isHost && this.game) { this.game = null; this.tell(); this.begin(); } }
+  toLobby() { if (this.isHost && this.game) { this.game = null; if (this.cup?.over) this.cup = null; this.tell(); this.begin(); } }
   react(n: number) { this.all({ k: 'react', n }); this.h.react(this.me.id, n); }
   leave() { this.closed = true; this.net.leave(); }
   /** My delivery: the batter's phone sets it off. */
@@ -230,7 +247,7 @@ export class Room {
     if (T - this.tBeat > 1) { this.tBeat = T; this.all({ k: 'beat', c: performance.now(), l: [...this.peer.keys()] }); }
     if (this.pend && T - this.tBowl > 0.6 && this.match?.phase === 'ready' && this.pend.b === this.match.ballNo) this.sendBowl();
     if (this.isHost) {
-      let ch = false; for (const p of this.players) { const on = p.id === this.me.id || T - (this.seen.get(p.id) ?? T - 1) < SILENT; if (on !== p.on) { p.on = on; ch = true; } }
+      this.count(); let ch = false; for (const p of this.players) { const on = p.id === this.me.id || T - (this.seen.get(p.id) ?? T - 1) < SILENT; if (on !== p.on) { p.on = on; ch = true; } }
       if (!this.game) { const n = this.players.length; this.players = this.players.filter(p => p.on || T - (this.seen.get(p.id) ?? 0) < 40 && (this.seen.get(p.id) ?? 0) >= 0); ch ||= n !== this.players.length; }
       if (ch) this.tell();
     } else if (this.host) {

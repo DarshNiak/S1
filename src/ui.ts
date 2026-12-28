@@ -1,4 +1,6 @@
 import { muted, setMuted, sfx } from './audio';
+import { rival, table, TEAMS4, type Cup } from './cup';
+import { points, type Series } from './net/room';
 import { OVERS, WICKETS, type Level, type Match, type Mode } from './sim/match';
 
 const I = { x: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg>', on: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.500 8.500a5 5 0 010 7M19 6a9 9 0 010 12"/></svg>', off: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5"/></svg>' };
@@ -10,7 +12,7 @@ export interface Bill { windows: number; lost: number; drops: number; best: numb
 export class Ui {
   private $: Record<string, HTMLElement> = {}; private says: { el: HTMLElement; at: () => { x: number; y: number } | null; until: number }[] = []; private shoutT = 0; private timingT = 0;
   level: Level = (localStorage.getItem('rs.level') as Level) || 'normal'; ball: 'fast' | 'spin' = 'fast';
-  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void; friends(): void; lobby(): void; run(): void; react(n: number): void }) {
+  constructor(private root: HTMLElement, private cb: { play(m: Mode): void; quit(): void; resume(): void; face(): void; friends(): void; lobby(): void; run(): void; cup(a: 'open' | 'play' | 'new'): void; next(): void; react(n: number): void }) {
     if (!['chill', 'normal', 'pro'].includes(this.level)) this.level = 'normal';
     root.innerHTML = `
       <div class="top hide" id="hud"><div class="board"><div class="l"><div class="score" id="score"></div><div><div class="overs" id="overs"></div><div class="need" id="need"></div></div></div><div class="dots" id="dots"></div></div>
@@ -20,15 +22,16 @@ export class Ui {
       <div id="hand" class="hand hide">👆</div><div id="tip" class="hide"></div><button id="run" class="hide"><b>RUN!</b><span></span></button>
       <div id="pad" class="hide"><p>Drag on the pitch to aim, flick the ball up</p><div id="toss"></div><div class="seg" id="type"><button data-v="fast">Fast</button><button data-v="spin">Spin</button></div></div>
       <div class="sheet" id="menu"><div class="logo"><b>ROOFTOP</b><b>SIXER</b></div><div class="card">
-        <button class="big" data-play="match">Play match</button>
+        <div class="two first"><button class="big" data-play="match">Play match</button><button class="big" data-cup="open">Tournament</button></div>
         <div class="two"><button class="big" data-play="bat">Batting practice</button><button class="big" data-play="bowl">Bowling practice</button></div>
         <button class="big friends" data-go="friends">Play with friends</button>
         <button class="big faceb" data-go="face">Add your face</button>
         <div class="seg" id="level"><button data-v="chill">Chill</button><button data-v="normal">Normal</button><button data-v="pro">Pro</button></div></div></div>
-      <div class="sheet hide" id="card"></div><div class="sheet hide" id="face"></div><div class="sheet hide" id="net"></div><div id="react" class="hide">${REACT.map((r, i) => `<button data-r="${i}" aria-label="Send ${r}">${r}</button>`).join('')}</div>`;
+      <div class="sheet hide" id="card"></div><div class="sheet hide" id="cup"></div><div class="sheet hide" id="face"></div><div class="sheet hide" id="net"></div><div id="react" class="hide">${REACT.map((r, i) => `<button data-r="${i}" aria-label="Send ${r}">${r}</button>`).join('')}</div>`;
     for (const e of root.querySelectorAll<HTMLElement>('[id]')) this.$[e.id] = e;
     root.addEventListener('click', e => {
       const b = (e.target as HTMLElement).closest('button'); if (!b) return; sfx.tick();
+      if (b.dataset.cup) return this.cb.cup(b.dataset.cup as 'open'); if (b.dataset.go === 'next') return this.cb.next();
       if (b.dataset.play) this.cb.play(b.dataset.play as Mode);
       if (b.id === 'run') return; // reacts on touch, below
       if (b.id === 'quit' || b.dataset.go === 'menu') this.cb.quit();
@@ -49,7 +52,7 @@ export class Ui {
     for (const [id, v] of [['level', this.level], ['type', this.ball]]) for (const b of this.$[id].querySelectorAll('button')) { b.classList.toggle('on', b.dataset.v === v); b.setAttribute('aria-pressed', String(b.dataset.v === v)); }
   }
   show(id: string, on: boolean) { this.$[id].classList.toggle('hide', !on); }
-  screen(s: 'menu' | 'game' | 'card') { this.show('menu', s === 'menu'); this.show('hud', s === 'game'); this.show('card', s === 'card'); if (s !== 'menu') this.show('net', false); if (s !== 'game') { this.show('react', false); this.tags([]); } if (s !== 'game') { this.offer(''); this.show('pad', false); this.tip(''); this.show('gun', false); this.show('hand', false); this.show('timing', false); this.$.shout.innerHTML = ''; for (const o of this.says) o.el.remove(); this.says = []; } }
+  screen(s: 'menu' | 'game' | 'card') { this.show('menu', s === 'menu'); this.show('hud', s === 'game'); this.show('card', s === 'card'); this.show('cup', false); if (s !== 'menu') this.show('net', false); if (s !== 'game') { this.show('react', false); this.tags([]); } if (s !== 'game') { this.offer(''); this.show('pad', false); this.tip(''); this.show('gun', false); this.show('hand', false); this.show('timing', false); this.$.shout.innerHTML = ''; for (const o of this.says) o.el.remove(); this.says = []; } }
   score(m: Match) {
     const i = m.innings, s = `${m.runs[i]}<small>/${m.wkts[i]}</small>`, el = this.$.score;
     if (el.innerHTML !== s) { el.innerHTML = s; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
@@ -71,12 +74,30 @@ export class Ui {
   }
   private names: HTMLElement[] = [];
   /** The break and the end of a match between friends. */
-  netCard(m: Match, bill: Bill, host: boolean) {
+  netCard(m: Match, bill: Bill, host: boolean, cup: Series | null = null, counted = false) {
+    if (cup && m.phase === 'over') {
+      const [a, b] = m.runs, [x, y] = cup.wins, w = x > y ? 0 : 1, star = cup.rows[0], T = (i: number) => TEAMS[i];
+      this.$.card.innerHTML = `<div class="card cup"><h2>${counted && cup.over ? `🏆 ${T(w)} won the cup!` : a === b ? 'It\'s a tie!' : `${T(a > b ? 0 : 1)} won!`}</h2>${counted && cup.over ? '' : `<p>${T(0)} ${a}, ${T(1)} ${b}</p>`}${counted ? `<div class="wins"><b>${x}</b><span>${cup.over ? `${cup.done} matches` : cup.done >= cup.of ? 'All level. One more decides it!' : `Match ${cup.done} of ${cup.of}`}</span><b>${y}</b></div>
+        <table><tr><th></th><th>Runs</th><th>Wkts</th><th>Catch</th><th>Pts</th></tr>${cup.rows.slice(0, 6).map((p, i) => `<tr class="t${p.team}"><td>${cup.over && !i ? '⭐ ' : ''}${p.name}</td><td>${p.r}</td><td>${p.w}</td><td>${p.c}</td><td>${points(p)}</td></tr>`).join('')}</table>${cup.over && star ? `<p>Star of the cup: <b>${star.name}</b></p>` : ''}` : '<p>Counting…</p>'}
+        ${!counted ? '' : host ? (cup.over ? '<button class="big" data-go="lobby">Back to the team</button>' : '<button class="big" data-go="next">Next match</button>') : `<p>${cup.over ? 'The host can start another one.' : 'The host starts the next match.'}</p>`}<button class="plain" data-go="menu">Leave</button></div>`;
+      return this.screen('card');
+    }
     const c = this.$.card, [a, b] = m.runs, me = m.side; if (m.phase === 'break') c.innerHTML = `<div class="card"><h2>${TEAMS[0]} made ${a}</h2><p>${TEAMS[1]} needs ${a + 1} to win.</p><p>${me < 0 ? '' : me === 1 ? 'Your team bats now. ' : 'Your team bowls now. '}Starting in a moment…</p></div>`;
     else c.innerHTML = `<div class="card"><h2>${a === b ? 'It\'s a tie!' : me < 0 ? `${TEAMS[a > b ? 0 : 1]} won!` : m.result === 'win' ? 'Your team won!' : 'Your team lost'}</h2><p>${a === b ? 'Nobody happy. Play again.' : 'Losers buy the samosas.'}</p>
       <div class="bill"><div><span>${TEAMS[0]}</span><span>${a}/${m.wkts[0]}</span></div><div><span>${TEAMS[1]}</span><span>${b}/${m.wkts[1]}</span></div>${bill.best ? `<div><span>Longest six</span><span>${bill.best} m</span></div>` : ''}<div><span>Aunty's bill</span><span>₹${bill.windows * 850 + bill.lost * 40 + bill.drops * 10}</span></div></div>
       ${host ? '<button class="big" data-go="lobby">Back to the team</button>' : '<p>The host can start another match.</p>'}<div class="two" style="grid-template-columns:1fr"><button class="big" data-go="menu">Leave</button></div></div>`;
     this.screen('card');
+  }
+  /** The Terrace Cup: the table, and what comes next. */
+  cup(c: Cup, won: number) {
+    const o = rival(c), T = TEAMS4, order = table(c), me = order.indexOf(0) + 1, champ = c.champ === 0, L = { chill: 'Chill', normal: 'Normal', pro: 'Pro' }[c.level];
+    this.$.cup.innerHTML = `<div class="card cup"><h2>${champ ? '🏆 You won the cup!' : c.champ !== null ? `${T[c.champ].name} won the cup` : c.final ? 'The final!' : 'Terrace Cup'}</h2>
+      ${champ ? `<p>Champions of the whole terrace.${won > 1 ? ` That's ${won} cups now!` : ''} Loser buys the samosas.</p>` : c.champ !== null ? `<p>${c.final!.includes(0) ? 'So close. You lost the final.' : `You came ${me === 3 ? 'third' : 'last'}, and only two reach the final.`}</p>` : ''}
+      <table><tr><th></th><th>Played</th><th>Won</th><th>+/−</th><th>Pts</th></tr>${order.map((i, k) => { const r = c.rows[i]; return `<tr class="${i ? '' : 'me'}${k === 1 ? ' cut' : ''}"><td>${T[i].name}</td><td>${r.p}</td><td>${r.w}</td><td>${r.diff > 0 ? '+' : r.diff < 0 ? '−' : ''}${Math.abs(r.diff)}</td><td>${r.pts}</td></tr>`; }).join('')}</table>
+      ${c.news && !champ ? `<p class="news">${c.news}</p>` : ''}
+      ${o ? `<p><b>${c.final ? 'Final' : `Match ${c.round + 1} of 3`}: you v ${T[o].name}</b><br>${T[o].note}. ${L}.</p><button class="big" data-cup="play">${c.final ? 'Play the final' : 'Play'}</button>` : '<button class="big" data-cup="new">Play a new cup</button>'}
+      <div class="two" style="grid-template-columns:${o && c.round ? '1fr 1fr' : '1fr'}"><button class="big" data-go="menu">Menu</button>${o && c.round ? '<button class="big" data-cup="new">Start again</button>' : ''}</div></div>`;
+    this.screen('card'); this.show('card', false); this.show('cup', true);
   }
   shout(big: string, small = '', color = '#ff4d6d', little = false, ms = 1700) { this.show('gun', false); const e = this.$.shout; e.className = little ? 's' : ''; e.style.setProperty('--c', color); e.innerHTML = `<b>${big}</b>${small ? `<span>${small}</span>` : ''}`; this.shoutT = performance.now() + ms; }
   say(text: string, at: () => { x: number; y: number } | null, loud = false, ms = 1900, cls = '') { const el = document.createElement('div'); el.className = 'say ' + cls + (loud ? ' loud' : ''); el.textContent = text; this.root.prepend(el); this.says.push({ el, at, until: performance.now() + ms }); }
@@ -86,14 +107,14 @@ export class Ui {
     const t = this.$.timing, a = Math.abs(err); t.children[0].textContent = !reach ? 'Out of reach' : a <= perfect ? 'Perfect!' : a > w ? (err < 0 ? 'Way too early' : 'Way too late') : a > w * 0.45 ? (err < 0 ? 'Early' : 'Late') : err < 0 ? 'A touch early' : 'A touch late'; if (wrong && reach && a <= w) t.children[0].textContent = a <= w * 0.45 ? 'Good timing, wrong way!' : 'Wrong way!';
     (t.querySelector('em') as HTMLElement).style.left = `${50 + Math.max(-49, Math.min(49, (err / w) * 42))}%`; this.show('timing', true); this.timingT = performance.now() + 1200;
   }
-  card(m: Match, bill: Bill) {
+  card(m: Match, bill: Bill, foe = '') {
     const c = this.$.card, [a, b] = m.runs;
-    if (m.phase === 'break') c.innerHTML = `<div class="card"><h2>You made ${a}</h2><p>They need ${a + 1} to win. Now you bowl!</p><p>Mix fast and spin. Bowl the same ball twice and they will read it.</p><button class="big" data-go="resume">Bowl</button></div>`;
+    if (m.phase === 'break') c.innerHTML = `<div class="card"><h2>You made ${a}</h2><p>${foe || 'They'} need ${a + 1} to win. Now you bowl!</p><p>Mix fast and spin. Bowl the same ball twice and they will read it.</p><button class="big" data-go="resume">Bowl</button></div>`;
     else {
       const w = bill.windows * 850, l = bill.lost * 40, d = bill.drops * 10, left = WICKETS - m.wkts[1];
-      c.innerHTML = `<div class="card"><h2>${m.result === 'win' ? 'You won!' : m.result === 'tie' ? 'It\'s a tie!' : 'They won'}</h2><p>${m.result === 'win' ? `By ${a - b} runs. Loser buys the samosas.` : m.result === 'tie' ? 'Nobody happy. Play again.' : `With ${left} wicket${left === 1 ? '' : 's'} left. The pitch was tilted, obviously.`}</p>
+      c.innerHTML = `<div class="card"><h2>${m.result === 'win' ? 'You won!' : m.result === 'tie' ? 'It\'s a tie!' : foe ? `${foe} won` : 'They won'}</h2><p>${m.result === 'win' ? `By ${a - b} runs. Loser buys the samosas.` : m.result === 'tie' ? 'Nobody happy. Play again.' : `With ${left} wicket${left === 1 ? '' : 's'} left. The pitch was tilted, obviously.`}</p>
         <div class="bill"><div><span>You ${a}/${m.wkts[0]}</span><span>They ${b}/${m.wkts[1]}</span></div>${bill.best ? `<div><span>Longest six</span><span>${bill.best} m</span></div>` : ''}<div><span>Windows broken × ${bill.windows}</span><span>₹${w}</span></div><div><span>Lost balls × ${bill.lost}</span><span>₹${l}</span></div><div><span>Dropped catches × ${bill.drops}</span><span>₹${d}</span></div><div><span>Aunty's bill</span><span>₹${w + l + d}</span></div></div>
-        <button class="big" data-play="match">Play again</button><div class="two" style="grid-template-columns:1fr"><button class="big" data-go="menu">Menu</button></div></div>`;
+        ${foe ? '<button class="big" data-cup="open">Points table</button>' : '<button class="big" data-play="match">Play again</button>'}<div class="two" style="grid-template-columns:1fr"><button class="big" data-go="menu">Menu</button></div></div>`;
     }
     this.screen('card');
   }

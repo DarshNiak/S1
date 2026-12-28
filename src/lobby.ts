@@ -17,6 +17,8 @@ export function thumb(f: Face, size: number): HTMLCanvasElement {
 export class Lobby {
   code = ''; room: Room | null = null; private note = ''; private busy = false; private opened = 0; private last = '';
   /** the room link as a QR code, for friends standing next to you: [link, picture] */
+  /** how many matches the host wants */
+  of = 1;
   private qr: [string, string] = ['', '']; private big = false;
   private get link() { return location.href.split('#')[0] + '#' + this.code; }
   private async makeQr() {
@@ -73,7 +75,7 @@ export class Lobby {
       if (n === 'share') void this.share();
       if (n === 'qr') { this.big = !this.big; this.paint(); }
       if (n === 'team' && this.room) { const me = this.room.player(this.room.me.id); if (me) this.room.team(me.team ? 0 : 1); }
-      if (n === 'start') this.h.start();
+      if (n === 'start') this.h.start(); if (n === 'of') { this.of = +b.dataset.v!; this.paint(); } if (n === 'endcup') this.room?.endCup();
       if (n === 'face') this.h.face();
     });
     el.addEventListener('input', e => { const i = e.target as HTMLInputElement; if (i.name === 'code') i.value = cleanCode(i.value); if (i.name === 'you') this.h.name(i.value); });
@@ -119,8 +121,8 @@ export class Lobby {
       const row = (t: number) => r.players.filter(p => p.team === t).map(p => `<div class="pl${p.on ? '' : ' off'}${p.id === me.id ? ' me' : ''}"><i data-p="${esc(p.id)}">${p.face && !r.hasFace(p) ? '⏳' : '🙂'}</i><span>${esc(p.name)}${p.id === r.host ? ' 👑' : ''}<small data-ms="${esc(p.id)}"></small></span></div>`).join('');
       const invite = lan ? `<h2>Same Wi-Fi room</h2>${r.isHost && r.players.length < MAX && this.lan ? '<button class="big friends" data-n="add">Add a friend</button>' : ''}` : `<div class="invite${pic ? ' has' : ''}${pic && this.big ? ' zoom' : ''}">${pic ? `<button class="qr" data-n="qr" aria-label="${this.big ? 'Make the QR code smaller' : 'Make the QR code bigger'}"><img src="${pic}" alt="QR code that opens this room"></button>` : ''}<div><p>${pic ? 'Scan, or type the code' : 'Room code'}</p><div class="code">${this.code}</div><button class="big friends" data-n="share">Invite friends</button></div></div>`;
       html = `<div class="card">${invite}<div class="teams">${[0, 1].map(t => `<div><b>${TEAMS[t]}</b>${row(t)}</div>`).join('')}</div>
-        <div class="two"><button class="big" data-n="team" ${r.players.filter(p => p.team !== me.team).length >= TEAM ? 'disabled' : ''}>Switch team</button><button class="big" data-n="face">${me.face ? 'Change face' : 'Add your face'}</button></div>
-        ${r.isHost ? `<button class="big" data-n="start" ${on < 2 ? 'disabled' : ''}>${on < 2 ? 'Waiting for friends' : 'Start match'}</button>` : ''}<p aria-live="polite">${this.note || (r.isHost ? `${r.players.length} of ${MAX} players. Your face shows on everyone's phone.` : 'The host starts the match. Your face shows on everyone\'s phone.')}</p><button class="plain" data-n="back">Leave room</button></div>`;
+        <div class="two"><button class="big" data-n="team" ${r.cup || r.players.filter(p => p.team !== me.team).length >= TEAM ? 'disabled' : ''}>Switch team</button><button class="big" data-n="face">${me.face ? 'Change face' : 'Add your face'}</button></div>
+        ${r.isHost && on > 1 && !r.cup ? `<div class="seg">${[[1, 'One match'], [3, 'Best of 3'], [5, 'Best of 5']].map(([v, t]) => `<button data-n="of" data-v="${v}" class="${v === this.of ? 'on' : ''}" aria-pressed="${v === this.of}">${t}</button>`).join('')}</div>` : ''}${r.cup ? `<p><b>Cup: ${TEAMS[0]} ${r.cup.wins[0]}, ${TEAMS[1]} ${r.cup.wins[1]}</b>${r.isHost ? ' <button class="plain" data-n="endcup">Stop the cup</button>' : ''}</p>` : ''}${r.isHost ? `<button class="big" data-n="start" ${on < 2 ? 'disabled' : ''}>${on < 2 ? 'Waiting for friends' : r.cup ? 'Next match' : this.of > 1 ? 'Start the cup' : 'Start match'}</button>` : ''}<p aria-live="polite">${this.note || (r.isHost ? `${r.players.length} of ${MAX} players.${on > 1 ? '' : ' Your face shows on everyone\'s phone.'}` : 'The host starts the match. Your face shows on everyone\'s phone.')}</p><button class="plain" data-n="back">Leave room</button></div>`;
     }
     const key = html + (r && !this.step ? r.players.map(p => p.face + r.hasFace(p) + !!this.h.faceOf(p.id)).join() : '');
     if (key !== this.last) { this.last = key; this.stopScan?.(); this.stopScan = null; el.innerHTML = html; if (live) void this.camera(); this.dress(); }

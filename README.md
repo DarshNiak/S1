@@ -20,6 +20,12 @@ their own phone.
   face (MediaPipe Face Landmarker, running on the phone; about 8 MB, fetched only when this screen is opened) and builds a
   head in that shape, with the photo as its skin and strands of hair in the person's colour (`src/face.ts`, `src/render/head.ts`). It blinks, winks, laughs and sulks. It stays on this phone unless you join a room with friends: then it goes straight to their phones, never to a server.
 
+## Tournaments
+- **Terrace Cup** (`src/cup.ts`): one match against each of three computer teams of different strength, a points table (win 2, tie 1, then run
+  difference), and a final for the best two. Kept on the phone.
+- **With friends**: the host picks best of 3 or 5. The host's phone adds up wins, runs, wickets and catches and sends the table to everybody, so it
+  survives a change of host. A player's points: runs + 10 per wicket + 5 per catch.
+
 ## Work on it
 `npm install`, then `npm run dev`; `npm test` checks the physics and plays whole matches; `npm run build` makes `dist/`.
 

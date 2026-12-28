@@ -110,5 +110,17 @@ describe('a room of friends', () => {
     const n = ph[0].r.match!.ballNo; expect(until(() => ph.every(p => (p.r.match?.ballNo ?? 0) > n), 60)).toBe(true); expect(Object.keys(old.faces).filter(k => k.endsWith('again')).length).toBe(2);
     expect(until(() => ph.every(p => p.r.match?.phase === 'over'), 900)).toBe(true); for (const p of ph) expect(score(p)).toBe(score(ph[0]));
   });
+  it('a cup of three: everybody gets the same table, also when the host leaves half way', () => {
+    const { ph, until, asleep, step } = world(4, 0.05, 700); until(() => ph.every(p => p.r.players.length === 4), 20); ph[0].r.startGame('normal', 3); let runs = 0, host = ph[0];
+    for (let k = 1; k < 8 && !host.r.cup?.over; k++) {
+      if (k > 1) host.r.startGame('normal'); expect(until(() => ph.every(p => asleep.has(p.r.me.id) || p.r.match?.phase === 'ready'), 20)).toBe(true);
+      if (k === 2) { until(() => host.r.match!.balls[0] > 2, 200); asleep.add('p0'); }
+      expect(until(() => ph.every(p => asleep.has(p.r.me.id) || (p.r.match?.phase === 'over' && p.r.cup?.done === k)), 900)).toBe(true); host = ph.find(p => !asleep.has(p.r.me.id) && p.r.isHost)!;
+      const c = host.r.cup!, m = host.r.match!; for (const p of ph) if (!asleep.has(p.r.me.id)) expect(p.r.cup).toEqual(c);
+      const all = c.rows.reduce((n, p) => n + p.r, 0), wides = m.runs[0] + m.runs[1] - Object.values(m.tally).reduce((n, t) => n + t[0], 0); expect(all).toBeGreaterThan(runs); expect(wides).toBeGreaterThanOrEqual(0); runs = all;
+    }
+    const c = host.r.cup!; expect(c.over).toBe(true); expect(c.wins[0]).not.toBe(c.wins[1]); expect(c.rows.length).toBe(4);
+    host.r.toLobby(); for (let i = 0; i < 60; i++) step(); for (const p of ph) if (!asleep.has(p.r.me.id)) { expect(p.r.cup).toBe(null); expect(p.r.game).toBe(null); }
+  });
   it('has room for six', () => { const { ph, until } = world(7, 0.02, 3); until(() => false, 6); expect(ph[0].r.players.length).toBe(6); expect(ph.filter(p => p.r.full).length).toBe(1); });
 });

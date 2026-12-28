@@ -50,8 +50,10 @@ export interface Seats { teams: [string[], string[]]; me: string }
 /** Everybody gets a go: batter and bowler change after this many balls. */
 export const TURN = 2;
 const BREAK = 7;
+/** What each player did, by id: runs, wickets, catches. */
+export type Tally = Record<string, [number, number, number]>;
 /** The state between two balls: enough to put a phone that fell behind back in step. */
-export interface Save { n: number; phase: Phase; innings: number; runs: number[]; wkts: number[]; balls: number[]; log: string[]; rng: number; last: BowlInput[]; field: number[][] }
+export interface Save { n: number; phase: Phase; innings: number; runs: number[]; wkts: number[]; balls: number[]; log: string[]; rng: number; last: BowlInput[]; field: number[][]; tally: Tally }
 
 /** A high ball somebody has to catch by tapping. `e`: how far off the tap was (null: no tap, 'ai': the computer catches for them), undefined while we wait for it. */
 export interface Grab { f: number; who: string; /** the right moment to tap, on the clock of `hitT` */ t: number; from: number; window: number; e?: number | null | 'ai'; caught?: boolean }
@@ -65,6 +67,7 @@ export class Match {
   pt = 0;                   // time in this phase
   innings = 0;
   runs = [0, 0]; wkts = [0, 0]; balls = [0, 0];
+  tally: Tally = {};
   log: string[] = [];       // this over, e.g. ['1', '4', 'W']
   ball: Ball = newBall(v3(RELEASE.x, 1, RELEASE.z), v3());
   fielders: Fielder[] = [];
@@ -103,7 +106,7 @@ export class Match {
   private commit = 0;       // runs the batters have set off for
   private last: BowlInput[] = [];
 
-  constructor(readonly mode: Mode, readonly level: Level, seed: number, readonly seats: Seats | null = null) {
+  constructor(readonly mode: Mode, readonly level: Level, seed: number, readonly seats: Seats | null = null, /** the computer team's timing errors, times this */ readonly skill = 1) {
     this.rng = new Rng(seed);
     this.setField(); this.seat();
   }
@@ -443,20 +446,22 @@ export class Match {
   }
 
   // ---------------------------------------------------------------- score
+  private credit(id: string, k: 0 | 1 | 2, n: number) { if (id && n) (this.tally[id] ??= [0, 0, 0])[k] += n; }
   private score(n: number, mark: string, legal = true) {
+    if (legal) this.credit(this.batter, 0, n);
     this.runs[this.innings] += n;
     if (legal) this.balls[this.innings]++;
     this.log.push(mark);
   }
   private out(how: 'bowled' | 'caught' | 'runout', f: number) {
-    this.wkts[this.innings]++; this.balls[this.innings]++;
+    this.wkts[this.innings]++; this.balls[this.innings]++; if (how !== 'runout') this.credit(this.bowler, 1, 1); if (how === 'caught' && this.grab?.caught) this.credit(this.grab.who, 2, 1);
     this.running = 0; this.ran = 0; if (this.contact) this.striker = this.facer;
     this.log.push('W'); this.emit({ k: 'out', how, f });
     this.dead(2.9);
   }
   /** The runs already finished count; the one they were on doesn't. */
   private runOut() {
-    const { running, striker } = this; this.runs[this.innings] += this.ran; this.thrown = null; this.holder = -1; this.ball.v = v3(this.rng.range(-1, 1), 2, 3); this.ball.rolling = false;
+    const { running, striker } = this; this.runs[this.innings] += this.ran; this.credit(this.batter, 0, this.ran); this.thrown = null; this.holder = -1; this.ball.v = v3(this.rng.range(-1, 1), 2, 3); this.ball.rolling = false;
     this.out('runout', KEEPER); this.running = running; this.striker = striker; this.stranded = true; this.called = this.sprint = false;
   }
   private dead(wait: number) { this.deadFor = wait; this.go('dead'); }
@@ -494,12 +499,12 @@ export class Match {
 
   // ---------------------------------------------------------------- keeping phones in step
   save(): Save {
-    return { n: this.ballNo, phase: this.phase === 'over' ? 'over' : 'ready', innings: this.innings, runs: [...this.runs], wkts: [...this.wkts], balls: [...this.balls], log: [...this.log], rng: this.rng.s, last: this.last.map(d => ({ ...d })),
+    return { n: this.ballNo, phase: this.phase === 'over' ? 'over' : 'ready', innings: this.innings, runs: [...this.runs], wkts: [...this.wkts], balls: [...this.balls], log: [...this.log], rng: this.rng.s, last: this.last.map(d => ({ ...d })), tally: structuredClone(this.tally),
       field: this.fielders.map(f => [f.hx, f.hz, f.speed, f.reach].map(v => Math.round(v * 1e4) / 1e4)) };
   }
   /** Take over the score and the dice; with `jump`, go to the start of that ball as well. */
   load(s: Save, jump: boolean) {
-    this.innings = s.innings; this.runs = [...s.runs]; this.wkts = [...s.wkts]; this.balls = [...s.balls]; this.log = [...s.log]; this.rng.s = s.rng; this.last = s.last.map(d => ({ ...d }));
+    this.innings = s.innings; this.runs = [...s.runs]; this.wkts = [...s.wkts]; this.balls = [...s.balls]; this.log = [...s.log]; this.rng.s = s.rng; this.last = s.last.map(d => ({ ...d })); this.tally = structuredClone(s.tally ?? {});
     this.fielders.forEach((f, i) => { [f.hx, f.hz, f.speed, f.reach] = s.field[i]; });
     if (!jump) return;
     if (s.phase === 'over') { this.judge(); this.ballNo = s.n; this.tick = 0; this.go('over'); this.emit({ k: 'end' }); return; }
@@ -520,7 +525,7 @@ export class Match {
   /** The computer batter: good at reading the same ball twice, bad at surprises. */
   private aiBat(): ShotInput {
     const r = this.rng, rd = this.read!, d = this.delivery!, prev = this.last[this.last.length - 1];
-    let sd = this.lv.aiSd;
+    let sd = this.lv.aiSd * this.skill;
     sd *= 1 + 0.45 * Math.abs(d.curl) + (d.type === 'fast' ? 0.45 * Math.max(0, d.pace - 0.5) : 0);
     if (rd.bounceZ > -3 && rd.bounceZ < -1.65) sd *= 1.35;        // yorker
     else if (rd.bounceZ < -4.8 && rd.bounceZ > -7.2) sd *= 1.15;  // good length
